@@ -150,6 +150,7 @@ C2.define('collect', function (C2) {
       issues: [],
       firstTime: null, lastTime: null,
       snapshots: 0,
+      snapTimes: new Int32Array(4096), snapN: 0,   // every snapshot's server time (frame stepping: build.js snapTimes)
       povTimeline: [],              // {t, client} changes of the followed client
       povStates: [],                // {t, client, health, pmType, weapon, damageCount}
       shots: new Map(),             // client -> [t] of fire events
@@ -307,6 +308,8 @@ C2.define('collect', function (C2) {
       if (c.lastTime !== null && t < c.lastTime) c.issues.push({ t, text: 'server time went backwards (' + c.lastTime + ' -> ' + t + ')' });
       c.lastTime = t;
       c.snapshots++;
+      if (c.snapN === c.snapTimes.length) { const a = new Int32Array(c.snapTimes.length * 2); a.set(c.snapTimes); c.snapTimes = a; }
+      c.snapTimes[c.snapN++] = t;
       doClients(s, t);
       doPlayerState(s, t);
       doHudTimers(s.ps, t);

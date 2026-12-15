@@ -7,6 +7,7 @@ import '../c2/ui/killfeed.js';                     // C2.killfeed (a classic scr
 const C2 = window.C2;
 const CFG = C2.mapConfig;
 const MAX_LINE_VERTS = 20000;
+const GPOS = [0, 0, 0];                     // (a grenade's place now: Match.grenadeAt's scratch)
 
 /** a dynamic LineSegments with per-vertex RGBA colours, refilled every frame */
 class LineBatch {
@@ -133,9 +134,12 @@ export class Effects {
           if (last) this.lines.seg([last[1], last[2], last[3]], [p[1], p[2], p[3]], gr.cfg.color, 0.85);
           last = p;
         }
+        // (the path's points every 40 ms, then to the grenade's exact place now: no step at slow speeds)
+        const now = M.grenadeAt(gr, t, GPOS);
+        if (last && now && last[0] < t) this.lines.seg([last[1], last[2], last[3]], [now[0], now[1], now[2]], gr.cfg.color, 0.85);
         if (last && !(this.modelGrenades && this.modelGrenades.has(gr.g))) {     // (else drawn as its model: items.js)
           const m = this.grenades.next();
-          m.position.set(last[1], last[2], last[3]);
+          if (now) m.position.set(now[0], now[1], now[2]); else m.position.set(last[1], last[2], last[3]);
           m.scale.setScalar(4);
           m.material.color.set(gr.cfg.color); m.material.opacity = 1;
         }

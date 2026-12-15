@@ -122,6 +122,46 @@ export class Match {
       icon: P.icon ? P.icon[i] : 0 };
   }
 
+  /** grenade gr (this.grenades) in flight at t: its place on its trajectory segment (TR_GRAVITY, else its base - as
+   *  prepareGrenade's path) into out -> out, or null before its launch / after it went off. The path's points (gr.pts) are
+   *  every 40 ms; the marker and the path's end are here - no step at slow speeds (cod4-demo's) */
+  grenadeAt(gr, t, out) {
+    const g = gr.g, S = g.segments, det = g.detonation;
+    if (!S || !S.length || t < (g.launch != null ? g.launch : g.first) || t > (det ? det.t : g.last + 50)) return null;
+    let k = S.length - 1;
+    while (k > 0 && S[k][0] > t) k--;
+    const sg = S[k], dt = Math.max(0, (t - sg[0]) / 1000);
+    if (sg[1] === 5) { out[0] = sg[2] + sg[5] * dt; out[1] = sg[3] + sg[6] * dt; out[2] = sg[4] + sg[7] * dt - 0.5 * CFG.GRAVITY * dt * dt; }
+    else { out[0] = sg[2]; out[1] = sg[3]; out[2] = sg[4]; }
+    return out;
+  }
+
+  /** the frame stepping's steps: the first snapshot after t / the last one before t (the demo's own times, d.snapTimes: the
+   *  server's snapshot rate - 50 ms apart at sv_fps 20, 33 ms at 30) -> ms, or null past the first / last */
+  snapAfter(t) { const S = this.d.snapTimes, i = S ? upperBound(S, t) : 0; return S && i < S.length ? S[i] : null; }
+  snapBefore(t) { const S = this.d.snapTimes, i = S ? lowerBound(S, t) - 1 : -1; return i >= 0 ? S[i] : null; }
+
+  /** client cl's last place seen alive in t's round: the sample at t, else (dead, no longer sent) the last one alive before it
+   *  in the same round - the 2D camera's POV / Follow centre (view2d.js centre), the same after a step or a seek back as when
+   *  played (cod4-demo's lastSeenInto) -> a sample (sampleAt / sampleNow) or null */
+  lastSeen(cl, t) {
+    const s = this.sampleAt(cl, t);
+    if (s) return s;
+    const P = this.d.positions[cl];
+    if (!P || !P.t.length) return null;
+    const ep = this.epochStart(t), i = upperBound(P.t, t) - 1;
+    // (the rows while dead are walked back once: the last answer per client is kept)
+    const C = this.seenCache || (this.seenCache = new Map()), c = C.get(cl);
+    let j;
+    if (c && c.i === i && c.ep === ep) j = c.j;
+    else {
+      for (j = i; j >= 0 && P.t[j] >= ep && (P.flags[j] & PF.DEAD); j--);
+      if (j >= 0 && P.t[j] < ep) j = -1;
+      C.set(cl, { i, ep, j });
+    }
+    return j < 0 ? null : this.sampleNow(cl, P.t[j]);
+  }
+
   /** client cl on a mounted MG around t (PLAN.md step 85) -> {turret: the DemoData.turrets entry, t0, t1: the use's
    *  first and last sample, tIn: the sample before it (the server moves the player onto the turret's spot between the
    *  two), on: t within tIn .. t1} or null; margin (ms): also that long after the use (the view's way back).
@@ -187,6 +227,17 @@ export class Match {
     const segs = [];
     let seg = [], prev = null;
     const brk = () => { if (seg.length > 1) segs.push(seg); seg = []; };
+    // the tail: where the player was exactly ms before t, between the two samples around that moment (else the tail would
+    // shorten a whole sample at a time - at 0.1x a visible step every snapshot; cod4-demo's)
+    if (i > 0 && i < end && P.t[i] > from) {
+      const a = i - 1;
+      if (!(P.flags[a] & PF.DEAD) && !(P.flags[i] & PF.DEAD) && P.t[a] >= this.epochStart(t) && P.t[i] - P.t[a] <= CFG.GAP_MS &&
+          Math.hypot(P.x[i] - P.x[a], P.y[i] - P.y[a]) <= CFG.JUMP_UNITS) {
+        const f = (from - P.t[a]) / (P.t[i] - P.t[a]);
+        seg.push([P.x[a] + (P.x[i] - P.x[a]) * f, P.y[a] + (P.y[i] - P.y[a]) * f, P.z[a] + (P.z[i] - P.z[a]) * f, (t - from) / ms]);
+        prev = a;
+      }
+    }
     for (; i < end; i++) {
       if (P.flags[i] & PF.DEAD) { brk(); prev = null; continue; }
       if (prev != null) {

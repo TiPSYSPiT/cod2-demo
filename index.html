@@ -11,7 +11,7 @@
        GIF workers. The CDN alternative of the import map would also need that host in script-src. connect-src
        https: = a demo from another site by link (?demoUrl=, js/app/urlDemo.js; with LINK.ALLOWED_HOSTS set there,
        name the same hosts here instead). -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-CORf5Bmgaeo0Jj7On3XLVV+45DJeSLAGdkmCzoUdKNA=' 'sha256-Mne3CI18ZSns61UE2acmcxBJb8wPiixDKJMLGynStww='; worker-src 'self' blob:; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https:; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-r1+AwfBAweBYQ92mdAcp6DvdWJ4WZk3EvzuMY2+jx+g=' 'sha256-Mne3CI18ZSns61UE2acmcxBJb8wPiixDKJMLGynStww='; worker-src 'self' blob:; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https:; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'none'">
   <title>CoD2 Demo Viewer</title>
   <meta name="description" content="Call of Duty 2 demo (.dm_1) replay in 2D and 3D - parsed locally in the browser.">
   <link rel="icon" href="favicon.ico" sizes="any">
@@ -23,14 +23,16 @@
      Chrome's look-ahead fetching, PLAN.md step 112); a step ends at the load event of its group's last script
      (data-boot="..."; a deferred script's load event follows its run), the app at main.js' C2boot.done(), the page
      when it is parsed and the stylesheet is in; the fonts load in parallel. A step's weight is its size (kB, step 112)
-     for the bar. A file that does not load, an exception: shown in the indicator, not a dead page. A file picked or
-     dropped before the app is ready is kept (pending) and opened when it is. */
+     for the bar. A plain script that does not load is noted - the viewer loads it again when a demo is opened
+     (js/c2/core/c2.js scriptsReady, cod4-demo's); the app's own modules that do not load, an exception while the page
+     starts: shown with a Reload button, not a dead page. A file picked or dropped before the app is ready is kept
+     (pending) and opened when it is. */
   (function () {
     'use strict';
     var STEPS = [['page', 'Page and styles', 20], ['fonts', 'Fonts', 80], ['parser', 'Demo parser', 33], ['index', 'Map index and names', 55],
       ['analysis', 'Match analysis', 167], ['ui', 'Interface and 2D map', 210], ['app', 'App modules', 166]];
     var SEQ = ['page', 'parser', 'index', 'analysis', 'ui', 'app'];
-    var B = window.C2boot = { start: { page: 0 }, end: {}, pending: null, ready: false, failed: null, files: 0, kB: 0 };
+    var B = window.C2boot = { start: { page: 0 }, end: {}, pending: null, ready: false, failed: null, missing: [], files: 0, kB: 0 };
     // (shown after 150 ms: a fast load never flashes it - by a class, not a delayed CSS animation, which held back
     // Chrome's first paint)
     function show() { var b = $('boot'); if (b && !B.ready && (B.late || B.failed)) b.classList.add('show'); }
@@ -52,7 +54,8 @@
         var k = STEPS[j][0], li = box.querySelector('[data-step="' + k + '"]'), d = B.end[k] != null;
         if (d) done += STEPS[j][2];
         if (!li) continue;
-        put(li, 'className', B.failed && B.failed.step === k ? 'err' : d ? 'done' : B.start[k] != null ? 'now' : '');
+        var miss = B.missing.indexOf(k) >= 0 || (B.failed && B.failed.step === k);
+        put(li, 'className', miss ? 'err' : d ? 'done' : B.start[k] != null ? 'now' : '');
         put(li.lastChild, 'textContent', d ? fmt(B.end[k] - B.start[k]) : '');
       }
       var fill = $('boot-fill'), sx = 'scaleX(' + (B.ready ? 1 : done / total).toFixed(3) + ')';
@@ -62,6 +65,7 @@
       put($('boot-total'), 'textContent', fmt(B.ready ? B.total : now()));
       if (document.fonts && document.fonts.check) fontsCheck();
       put($('boot-note'), 'textContent', B.failed ? '' : B.pending ? 'Opens ' + B.pending.name + ' when ready' :
+        B.missing.length ? 'A file of the viewer did not load - it is loaded again when a demo is opened.' :
         now() - changed > 15000 ? 'Still loading - a slow connection?' : '');
     }
     function end(k) {
@@ -90,10 +94,13 @@
     function onError(e) {
       var t = e.target;
       if (t && t !== window && (t.tagName === 'SCRIPT' || t.tagName === 'LINK')) {
+        if (t.dataset && t.dataset.retry) return;               // (c2.js loading a script again: its own message)
         var u = String(t.src || t.href || '');
         u = u.indexOf(location.origin) === 0 ? u.slice(location.origin.length).replace(/^.*?\/(js|css|assets|vendor)\//, '$1/') : u;
-        // (a module: the browser names the entry point, also when one of its imports failed)
-        fail('Could not load ' + u + (t.type === 'module' ? ' or a module it imports.' : '.'));
+        // a plain script: loaded again later (c2.js); a module (the browser names the entry point, also when one of its
+        // imports failed) or the stylesheet: the page cannot start without it
+        if (t.tagName === 'SCRIPT' && t.type !== 'module') { var c = current(); if (c && B.missing.indexOf(c) < 0) B.missing.push(c); render(); }
+        else fail('Could not load ' + u + (t.type === 'module' ? ' or a module it imports.' : '.'));
       } else if (e.message) fail(e.message + (e.filename ? ' (' + e.filename.split('/').pop() + (e.lineno ? ':' + e.lineno : '') + ')' : '') + '.');
     }
     // a demo picked or dropped before the app is ready: kept for main.js
@@ -156,6 +163,8 @@
       else if (t.tagName === 'SCRIPT' && t.getAttribute('data-boot')) { page(); end(t.getAttribute('data-boot')); }
     }
     document.addEventListener('load', onLoad, true);
+    // (a script group whose last script did not load: its step ends at the error, the next one goes on)
+    window.addEventListener('error', function (e) { var t = e.target; if (t && t.tagName === 'SCRIPT' && t.getAttribute && t.getAttribute('data-boot')) { page(); end(t.getAttribute('data-boot')); } }, true);
     // (the stylesheet's load event may come before this listener could hear it: its sheet then is there already)
     document.addEventListener('readystatechange', function () {
       var l = document.querySelector('link[rel=stylesheet]');
@@ -198,19 +207,23 @@
       <!-- the logo after favicon.ico: a faceted gold star (lit from the upper left) with a "2" -->
       <svg class="brand-mark" viewBox="0 0 256 256" aria-hidden="true"><defs><linearGradient id="bm-gold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff4b8"/><stop offset=".55" stop-color="#ecc75a"/><stop offset="1" stop-color="#a87418"/></linearGradient></defs><path d="M118 12L146.2 85.2L224.5 89.4L163.7 138.8L183.8 214.6L118 172L52.2 214.6L72.3 138.8L11.5 89.4L89.8 85.2Z" fill="none" stroke="#3a2a0c" stroke-width="10" stroke-linejoin="round"/><path d="M118 124L118 12L89.8 85.2Z" fill="#fff1a6"/><path d="M118 124L118 12L146.2 85.2Z" fill="#dcc679"/><path d="M118 124L224.5 89.4L146.2 85.2Z" fill="#d2ba6d"/><path d="M118 124L224.5 89.4L163.7 138.8Z" fill="#926b19"/><path d="M118 124L183.8 214.6L163.7 138.8Z" fill="#977120"/><path d="M118 124L183.8 214.6L118 172Z" fill="#8c6412"/><path d="M118 124L52.2 214.6L118 172Z" fill="#af8f3f"/><path d="M118 124L52.2 214.6L72.3 138.8Z" fill="#b99b4b"/><path d="M118 124L11.5 89.4L72.3 138.8Z" fill="#f9ea9f"/><path d="M118 124L11.5 89.4L89.8 85.2Z" fill="#f4e498"/><text x="200" y="250" text-anchor="middle" font-family="Georgia,'Times New Roman',serif" font-weight="700" font-size="176" fill="url(#bm-gold)" stroke="#2a1d06" stroke-width="18" stroke-linejoin="round" paint-order="stroke">2</text></svg>
       <span class="brand">CoD2 Demo Viewer</span><span id="file-name" class="crumb"></span></div>
-    <div class="seg view-toggle" id="view-toggle" hidden>
-      <button data-view="2d" title="Top-down map (V toggles)">2D</button>
-      <button data-view="3d" class="active" title="3D map (V toggles)">3D</button>
-    </div>
+    <!-- the live score, round and bomb timer (overview.js); a team's name: click to rename it -->
+    <div class="score" id="overview"></div>
     <div class="top-r">
+      <div class="seg view-toggle" id="view-toggle" hidden>
+        <button data-view="2d" title="Top-down map (V toggles)">2D</button>
+        <button data-view="3d" class="active" title="3D map (V toggles)">3D</button>
+      </div>
       <button class="ib" id="share-btn" hidden title="Copy a link to this demo, at the current time, player and view" aria-label="Copy link"></button>
       <button class="ib" id="details-btn" hidden title="Match details: scoreboard, rounds, chat and events" aria-label="Match details"></button>
       <button class="ib" id="export-btn" hidden title="Download the parsed demo data as JSON" aria-label="Export JSON"></button>
+      <button class="ib" id="sidebar-btn" hidden title="Sidebar (S)" aria-label="Sidebar" aria-pressed="true"></button>
+      <button class="ib" id="drawer-open" hidden title="Kill feed (K)" aria-label="Kill feed" aria-pressed="true"></button>
       <a class="ib gh-link" href="https://github.com/TiPSYSPiT/cod2-demo" target="_blank" rel="noopener noreferrer" title="View source on GitHub" aria-label="View source on GitHub">
         <svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
       </a>
       <!-- Version: edit manually (YYYY-MM-DD) -->
-      <span id="app-version" class="app-version" title="Version">2026-11-25</span>
+      <span id="app-version" class="app-version" title="Version">2026-12-15</span>
       <label class="tb pri" title="Open a .dm_1 demo">
         <input type="file" id="file-input" accept=".dm_1,.DM_1" hidden><span id="open-icon"></span>Open demo
       </label>
@@ -253,46 +266,50 @@
 
     <section id="error" class="banner banner-error" hidden></section>
 
-    <section id="viewer" hidden>
-      <!-- the stage: the active view full-bleed, the panels float over it -->
+    <!-- the viewer: docked, edge to edge (main.js; the layout of cod4-demo) - the icon rail and the sidebar of options on the
+         left, the view in the middle, the kill feed on the right, the player bar and the status line below; in fullscreen only
+         the view, with the player bar and the kill feed over it -->
+    <section id="viewer" class="viewer" hidden>
+      <nav class="rail" id="rail" aria-label="Sidebar sections"></nav>
+      <aside class="side" id="sidebar" aria-label="Options">
+        <div class="sec side-sec teams-sec" id="sec-teams">
+          <button class="sec-h" type="button" aria-expanded="true">Players<span class="grow"></span></button>
+          <div class="sec-body"><div class="dhead" id="drawer-head"></div><div id="teams"></div></div>
+        </div>
+        <div id="side-panels"></div>
+      </aside>
+      <!-- the stage: the active view, its hints, the warnings, the fullscreen toggle -->
       <div class="stage" id="viewport">
-        <div class="score glass" id="overview"></div>
-        <nav class="rail glass" id="rail" aria-label="View options"></nav>
         <div class="toasts" id="warnings"></div>
-        <div class="view-error banner banner-warn" id="view-error" hidden></div>
-        <aside class="drawer glass" id="drawer">
-          <div class="dhead" id="drawer-head"></div>
-          <div class="sec teams-sec" id="sec-teams">
-            <button class="sec-h" type="button" aria-expanded="true">Teams<span class="grow"></span></button>
-            <div class="sec-body" id="teams"></div>
-          </div>
-          <div class="sec feed-sec" id="sec-feed">
-            <button class="sec-h" type="button" aria-expanded="true">Kill feed &amp; bomb<span class="grow"></span></button>
-            <div class="sec-body map-events" id="feed"></div>
-          </div>
-        </aside>
-        <button class="ib glass drawer-open" id="drawer-open" type="button" title="Show the teams and kill feed panel" aria-label="Show panel" hidden></button>
+        <div class="view-error banner banner-warn" id="view-error" role="alert" hidden></div>
         <button class="ib glass fs-btn" id="fs-btn" type="button" title="Fullscreen (F)" aria-label="Fullscreen" aria-pressed="false" hidden></button>
-        <div class="bar glass" id="controls"></div>
-
-        <div class="details" id="details" hidden>
-          <div class="details-head">
-            <nav class="tabs seg" id="tabs" role="tablist">
-              <button role="tab" data-tab="scoreboard" class="active">Scoreboard</button>
-              <button role="tab" data-tab="rounds">Round by Round</button>
-              <button role="tab" data-tab="weapons">Weapons</button>
-              <button role="tab" data-tab="chat">Chat</button>
-              <button role="tab" data-tab="events">Events</button>
-            </nav>
-            <button class="ib details-close" id="details-close" title="Close (Esc)" aria-label="Close match details"></button>
-          </div>
-          <div class="details-body">
-            <section class="tab-panel active" id="tab-scoreboard"></section>
-            <section class="tab-panel" id="tab-rounds"></section>
-            <section class="tab-panel" id="tab-weapons"></section>
-            <section class="tab-panel" id="tab-chat"></section>
-            <section class="tab-panel" id="tab-events"></section>
-          </div>
+      </div>
+      <aside class="drawer" id="drawer" aria-label="Kill feed">
+        <div class="dhead feed-head"><span class="feed-title">Kill feed &amp; bomb</span><span class="feed-count" id="feed-count"></span><span class="grow"></span></div>
+        <!-- the feed's filters (round, player, headshots) and its columns (replay.js) -->
+        <div class="feed-filters" id="feed-filters"></div>
+        <div class="sec feed-sec" id="sec-feed"><div class="sec-body map-events" id="feed"></div></div>
+      </aside>
+      <div class="bar" id="controls"></div>
+      <footer class="status" id="status" aria-label="Demo summary"></footer>
+      <!-- the match details: over the whole viewer -->
+      <div class="details" id="details" role="dialog" aria-label="Match details" hidden>
+        <div class="details-head">
+          <nav class="tabs seg" id="tabs" role="tablist">
+            <button role="tab" data-tab="scoreboard" class="active">Scoreboard</button>
+            <button role="tab" data-tab="rounds">Round by Round</button>
+            <button role="tab" data-tab="chat">Chat</button>
+            <button role="tab" data-tab="events">Events</button>
+            <button role="tab" data-tab="weapons">Weapons</button>
+          </nav>
+          <button class="ib details-close" id="details-close" title="Close (Esc)" aria-label="Close match details"></button>
+        </div>
+        <div class="details-body">
+          <section class="tab-panel active" id="tab-scoreboard"></section>
+          <section class="tab-panel" id="tab-rounds"></section>
+          <section class="tab-panel" id="tab-chat"></section>
+          <section class="tab-panel" id="tab-events"></section>
+          <section class="tab-panel" id="tab-weapons"></section>
         </div>
       </div>
     </section>

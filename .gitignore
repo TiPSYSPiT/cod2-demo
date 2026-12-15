@@ -3,11 +3,25 @@
 # Python
 __pycache__/
 *.pyc
-# export scratch output
-/tools/export/_work/
-# audit reports (rewritten by every run of tools/audit/)
-/tools/audit/out/
 # local dev config
 /.claude/
-# performance measurements (tools/perf/; the figures that matter are in AUDIT.md)
-/tools/perf/results/
+
+# Local working files: not part of the site or the repository. The Pages workflow publishes the whole
+# repository, so anything committed here would be served publicly.
+# the project's tools (audits, browser tests, performance bench, dev server), with their reports and results
+/tools/
+# the change log and the audit reports
+/PLAN.md
+/AUDIT.md
+# review notes
+/docs/
+
+# Playwright, profiler and editor leftovers
+test-results/
+playwright-report/
+*.heapsnapshot
+*.cpuprofile
+*.tmp
+Thumbs.db
+desktop.ini
+.DS_Store

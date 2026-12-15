@@ -1,5 +1,5 @@
 /* The hints over a view (2D and 3D): the technical details (map file, data, triangle counts) - shown
- * on the view only while they matter (loading, a warning), otherwise in the rail's info popover
+ * on the view only while they matter (loading, a warning), otherwise in the sidebar's Match info section
  * (main.js reads `text`) - and the controls hint, shown for a few seconds after a change and then faded. */
 const C2 = window.C2;
 const { el } = C2.ui;
@@ -10,7 +10,7 @@ export class InfoHint {
     this.title = title;
     this.text = '';
     this.warn = false;
-    this.box = el('div', { class: 'map-hint', hidden: true });
+    this.box = el('div', { class: 'map-hint', role: 'status', hidden: true });
     parent.append(this.box);
   }
 
@@ -24,7 +24,7 @@ export class InfoHint {
     if (InfoHint.onChange) InfoHint.onChange(this);
   }
 }
-/** called after every set() (main.js: refreshes an open info popover) */
+/** called after every set() (main.js: refreshes an open Match info section) */
 InfoHint.onChange = null;
 
 /** show a hint now and fade it out after ms (a help text: once read, it only covers the view) */
@@ -38,4 +38,11 @@ export function fadeHint(node, ms = 4000) {
 export function holdHint(node) {
   clearTimeout(node._fadeTimer);
   node.classList.remove('faded');
+}
+
+/** the view is closed: its hint's fade timer cancelled - the timer holds the node, and through the node's parents the
+ *  closed view and its demo would stay alive until it runs (up to ms after the last fadeHint) */
+export function dropHint(node) {
+  clearTimeout(node._fadeTimer);
+  node._fadeTimer = 0;
 }

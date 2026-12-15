@@ -188,7 +188,7 @@ function close() {
 /** the camera the export uses: the view's mode and player */
 function cameraText() {
   const v = D.view, mode = v.cams.mode, M = v.M;
-  const names = { orbit: 'Orbit', free: 'Free', follow: 'Follow', fp: 'First person' };
+  const names = { free: 'Free', follow: 'Follow', fp: 'POV' };
   let s = names[mode] || mode;
   if (mode === 'follow' || mode === 'fp') {
     const cl = v.R.focus != null ? v.R.focus : M.followedAt(v.R.pb.t);
@@ -386,7 +386,6 @@ function leaveExport(view, s) {
   cam.position.copy(s.pos); cam.quaternion.copy(s.quat); cam.fov = s.fov;
   cams.orbit.target.copy(s.target);
   cams.yaw = s.yaw; cams.pitch = s.pitch; cams.followLast = s.followLast;
-  if (cams.mode === 'orbit') cams.orbit.update();
   view.resize();
   R.hover = s.hover;
   R.pb.active = s.active;
@@ -415,6 +414,10 @@ async function prepare(view, p, progress) {
   if (fp) { view.viewmodel.request(); await Promise.race([view.viewmodel.library.load(), sleep(20000)]); await sleep(0); }
   // the game's HUD (hud.js: fonts, images, strings), when a part of it is on
   if (fp && view.hudShown && HUD_PARTS_ON(view)) await Promise.race([view.hud.load(), sleep(20000)]);
+  // the chat (the Chat button on: the game's own look in the video - chatOverlay.js), its fonts and lines
+  // (its module still loading - replay.js ensureChat: a moment after the demo opened)
+  if (view.R.chatLoading) await Promise.race([view.R.chatLoading, sleep(20000)]);
+  if (view.R.chat && view.R.chatOn && !view.R.chat.empty) await Promise.race([view.R.chat.loadLines(), sleep(20000)]);
   const warm = [];
   for (let t = p.a; t <= p.b; t += WARM_STEP) warm.push(t);
   warm.push(p.b);
@@ -479,6 +482,8 @@ function drawFrame(ctx, i) {
       { l: 0, t: o.hud ? Math.round(58 * s) : 0, r: 0, b: o.title ? Math.round(38 * s) : 0 }, on.messagesOnly);
     ctx.hudDrawn = true;
   }
+  // the chat as the game draws it, when the Chat button is on (either look: the video has the game's)
+  if (R.chat && R.chatOn) { const s = p.H / 720, o = ctx.opts; R.chat.drawInto(g, C.width, C.height, t, { l: 0, t: o.hud ? Math.round(58 * s) : 0, r: 0, b: o.title ? Math.round(38 * s) : 0 }); }
   drawOverlays(ctx, t, r ? r.hideClient : null);
 }
 

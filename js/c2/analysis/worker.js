@@ -13,6 +13,7 @@ C2.define('workerMain', function (C2) {
     }
     if (data.sightJob) for (const j of data.sightJob.kills) list.push(j.segs.buffer);
     if (data.psWeapon) for (const a of Object.values(data.psWeapon)) list.push(a.buffer);
+    if (data.snapTimes && ArrayBuffer.isView(data.snapTimes)) list.push(data.snapTimes.buffer);   // (build.js snapTimes)
     if (data.psHud) for (const k of ['ammo', 'obj', 'hud']) list.push(data.psHud[k].start.buffer, data.psHud[k].data.buffer);
     return list;
   }

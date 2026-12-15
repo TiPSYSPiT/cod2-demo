@@ -25,6 +25,8 @@
     /** dir < 0: seeking backwards - a skipped interval is left towards its start
      * (end of the previous segment), otherwise towards its end (live start) */
     seek(t, dir) {
+      // (not a time - NaN from a link's ?t=abc, undefined: ignored; Math.min / max would pass a NaN on to every frame)
+      if (!Number.isFinite(t)) return;
       const clamp = v => Math.min(this.range[1], Math.max(this.range[0], v));
       t = clamp(t);
       const s = this.skipAt(t);
@@ -40,8 +42,8 @@
       this.dirty = true;
     }
     invalidate() { this.dirty = true; }
-    /** the closed replay's clock: its frame loop ends (a loop per opened demo would otherwise run on) */
-    stop() { this.stopped = true; this.playing = false; this.active = false; }
+    /** the demo was closed: the clock's animation-frame loop ends (it ran on for every demo opened before) */
+    stop() { this.stopped = true; this.active = false; this.playing = false; }
     loop(now) {
       if (this.stopped) return;
       // schedule first: an error in one frame must never stop the playback loop
@@ -49,6 +51,9 @@
       try { this.step(now); } catch (err) { console.error('Map frame failed:', err); }
     }
     step(now) {
+      // (the animation frame's number and time: a view that draws in this frame counts it - Replay.countFrame)
+      this.ticks = (this.ticks || 0) + 1;
+      this.now = now;
       if (this.playing && this.active) {
         if (this.last != null) {
           // cap the frame step: after a paused / hidden tab the clock must not leap
@@ -69,22 +74,30 @@
     const cs = getComputedStyle(document.documentElement), v = (k, d) => cs.getPropertyValue(k).trim() || d;
     return { track: v('--tl-track', '#1f1f23'), seg: v('--tl-seg', '#2c2c31'), done: v('--tl-done', '#45454c'), live: v('--tl-live', '#5a5a62'),
       head: v('--tl-head', '#ffffff'), halo: v('--tl-halo', 'rgba(255,255,255,.18)'), bomb: v('--accent', '#ff8a1f'), defuse: v('--tl-defuse', '#5dd39e'),
-      half: v('--muted', '#8d8d95'), sel: v('--tl-sel', 'rgba(255,255,255,.85)'), band: v('--tl-defuse', '#5dd39e') };
+      half: v('--muted', '#8d8d95'), sel: v('--tl-sel', 'rgba(255,255,255,.85)'), band: v('--tl-defuse', '#5dd39e'),
+      timeout: v('--tl-timeout', '#7fb2ff') };
   }
-
-  const PAD = 9;                  // the bar's room for the head at both ends
-  const MARK_GAP = 6;             // the least space between two labels (px)
+  const PAD = 9;                   // room for the head at both ends of the bar (draw and pointer agree)
+  const MARK_GAP = 6;              // the least space between two labels (px)
   const MARK_STEPS = [1, 2, 5, 10, 20];
   const MARK_LOSS = 0.2;
 
   class Timeline {
-    /** markers: [{t, kind: 'seg' (t..t1, end: decided, color: winner) | 'kill' (color, up) | 'bomb' | 'defuse' | 'half'}] */
+    /** markers: [{t, kind: 'seg' (t..t1, end: decided, color: winner) | 'kill' (color, up) | 'bomb' | 'defuse' | 'half' |
+     *  'timeout' (a zPAM timeout called: a pause sign)}] */
     constructor(container, onSeek) {
       this.box = container;
       this.canvas = document.createElement('canvas');
+      // a slider for assistive technology (the keys: Space, ← / →, handled by the page)
+      this.canvas.setAttribute('role', 'slider');
+      this.canvas.setAttribute('tabindex', '0');
+      this.canvas.setAttribute('aria-label', 'Timeline (← / → seek 5 s)');
+      this.valueText = '';
+      // the time over the head (a DOM tip - the CoD2 viewer's): shown while the timeline is hovered, dragged (.drag) or has the
+      // keyboard's focus (styles.css .tl-tip)
       this.tip = document.createElement('div');
       this.tip.className = 'tl-tip';
-      // the round labels: a lane of their own under the bar (the kill ticks and the head above it, the time over the bar)
+      // the round labels: a lane of their own under the bar (the kill ticks and the head above it)
       this.lane = document.createElement('div');
       this.lane.className = 'tl-marks';
       this.markTip = document.createElement('div');
@@ -104,25 +117,30 @@
       this.pal = palette();
       let down = false, lastAt = null;
       const at = e => {
-        // (the inverse of xAt: the bar is drawn PAD px in from both ends)
         const r = this.canvas.getBoundingClientRect();
         const f = Math.min(1, Math.max(0, (e.clientX - r.left - PAD) / Math.max(1, r.width - 2 * PAD)));
         return this.range[0] + f * (this.range[1] - this.range[0]);
       };
-      this.canvas.addEventListener('pointerdown', e => { down = true; this.canvas.setPointerCapture(e.pointerId); lastAt = at(e); this.onSeek(lastAt, 0); });
+      this.canvas.addEventListener('pointerdown', e => { down = true; container.classList.add('drag'); this.canvas.setPointerCapture(e.pointerId); lastAt = at(e); this.onSeek(lastAt, 0); });
       this.canvas.addEventListener('pointermove', e => {
         const t = at(e);
         if (down) { this.onSeek(t, Math.sign(t - lastAt)); lastAt = t; }
         this.canvas.title = C2.ui.fmtTime(t - this.base);
       });
-      // (a drag the browser ends itself - a touch taken over by scrolling, the window losing the pointer - is over too:
-      // the timeline would otherwise seek on every later move over it)
-      for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) this.canvas.addEventListener(type, () => { down = false; });
+      const release = () => { down = false; container.classList.remove('drag'); };
+      this.canvas.addEventListener('pointerup', release);
+      // (a drag the browser cancels - a touch taken over, the capture lost - ends too: the bar must not go on seeking with
+      // every move of the pointer over it)
+      this.canvas.addEventListener('pointercancel', release);
+      this.canvas.addEventListener('lostpointercapture', release);
       this.lane.addEventListener('pointermove', e => this.showMarkTip(e));
       this.lane.addEventListener('pointerleave', () => { this.markTip.hidden = true; });
       this.lane.addEventListener('click', e => { const m = this.markAt(e); if (m) this.onSeek(m.jump, 1); });
       // (disconnected by dispose: a live observer keeps the timeline and its replay in memory)
-      this.resizeObs = new ResizeObserver(() => { this.boxSize = null; this.layoutMarks(); this.draw(); });
+      // (the bar's size is measured again only here: a getBoundingClientRect in every frame forces a layout whenever the
+      // page changed - 250 ms of the main thread while a demo loads in 3D)
+      this.size = null;
+      this.resizeObs = new ResizeObserver(() => { this.size = null; this.layoutMarks(); this.draw(); });
       this.resizeObs.observe(container);
     }
     /** the closed replay's timeline: its resize observer off */
@@ -134,12 +152,16 @@
       this.markers = markers;
       this.skips = (opts && opts.skips) || [];
       this.base = (opts && opts.base) || 0;
-      this.marks = ((opts && opts.marks) || []).slice().sort((x, y) => x.t - y.t);
       this.pal = palette();
+      this.marks = ((opts && opts.marks) || []).slice().sort((x, y) => x.t - y.t);
+      // the times at which the bar's picture changes besides the head (drawKey): a kill / bomb tick turns from faint to
+      // full, a round's segment from coming to live to played (draw: now >= each of them)
+      const steps = [];
+      for (const m of markers) { steps.push(m.t); if (m.kind === 'seg') steps.push(m.t1, m.end); }
+      this.steps = Float64Array.from(steps.filter(Number.isFinite)).sort();
       this.layoutMarks();
       this.draw();
     }
-    setTime(t) { this.t = t; this.draw(); }
     /** the round at the playback time: its label lit */
     setCurrent(round) {
       if (round === this.current) return;
@@ -225,16 +247,48 @@
       const r = this.lane.getBoundingClientRect();
       tip.style.left = Math.round(Math.max(0, Math.min(r.width - tip.offsetWidth, e.clientX - r.left - tip.offsetWidth / 2))) + 'px';
     }
+    /** the playback time: the bar is drawn again only when its picture changes (drawKey) - on a 20 min match the head moves
+     *  a pixel about every second at 1x, and every frame drew the whole bar (a third of the 2D view's script) */
+    setTime(t, playing = true) {
+      // (while the time moves - playing: skipped when the key is the same; once it stands - paused, a seek or a frame step
+      // while paused - drawn at that exact time, so a bar at rest is the same picture however the time got there)
+      const moving = playing && t !== this.t;
+      this.t = t;
+      if (this.drawn != null && this.size && (moving ? this.drawKey(t) === this.drawn : this.drawnAt === t)) { this.valueTextAt(t); this.tipAt(t); return; }
+      this.draw();
+    }
+    /** what the picture depends on at time t besides the bar's size, marks and selection (which draw anew themselves): the
+     *  head's place to a quarter of a device pixel (antialiased: no visible difference) and how many marks it has passed */
+    drawKey(t) {
+      const [a, b] = this.range, W = this.size[0], dpr = Math.min(3, window.devicePixelRatio || 1);
+      const xt = this.xAt(Math.min(b, Math.max(a, t)), W);
+      const S = this.steps || [];
+      let lo = 0, hi = S.length;
+      while (lo < hi) { const m = (lo + hi) >> 1; if (S[m] <= t) lo = m + 1; else hi = m; }
+      return Math.round(xt * dpr * 4) + ':' + lo + ':' + dpr + ':' + W;
+    }
+    /** the time tip over the head: its text (once a second) and place (only when the bar is drawn: the head's x) */
+    tipAt(now, x) {
+      const tip = C2.ui.fmtTime(Math.max(0, now - this.base));
+      if (this.tip.textContent !== tip) this.tip.textContent = tip;
+      if (x != null) { const left = Math.round(x) + 'px'; if (this.tip.style.left !== left) this.tip.style.left = left; }
+    }
+    /** the slider's value text for assistive technology (changes once a second) */
+    valueTextAt(now) {
+      const tip = C2.ui.fmtTime(Math.max(0, now - this.base));
+      if (this.valueText !== tip) {
+        this.valueText = tip;
+        this.canvas.setAttribute('aria-valuetext', tip + ' of ' + C2.ui.fmtTime(Math.max(0, this.range[1] - this.base)));
+      }
+    }
     /** the range of a video export [a, b] (marked on the bar), or null */
     setBand(band) { this.band = band; this.draw(); }
     /** the user's export selection {a, b} (start / end markers, either may be null), or null */
     setSelection(sel) { this.selection = sel; this.draw(); }
     draw() {
-      // (the box's size as last laid out, until the resize observer sees a new one: read here every frame, right after
-      // the clock's text changed, it forced a layout per frame - PLAN.md step 104)
-      const r = this.boxSize || (this.boxSize = this.box.getBoundingClientRect());
+      if (!this.size) { const r = this.box.getBoundingClientRect(); this.size = [Math.max(1, r.width), Math.max(1, r.height)]; }
       const dpr = Math.min(3, window.devicePixelRatio || 1);
-      const W = Math.max(1, r.width), H = Math.max(1, r.height);
+      const W = this.size[0], H = this.size[1];
       if (this.canvas.width !== Math.round(W * dpr) || this.canvas.height !== Math.round(H * dpr)) { this.canvas.width = Math.round(W * dpr); this.canvas.height = Math.round(H * dpr); }
       const g = this.canvas.getContext('2d'), P = this.pal;
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -284,24 +338,25 @@
         if (xa != null) bracket(xa, 1);
         if (xb != null) bracket(xb, -1);
       }
-      // kills as ticks (above / below the bar), future ones faint; halftimes; bomb plants and defuses
+      // kills as ticks (above / below the bar), future ones faint; halftimes; bomb plants and defuses; zPAM timeouts
       for (const m of this.markers) {
         if (m.kind === 'seg' || m.t < a || m.t > b) continue;
         const x = X(m.t);
         g.globalAlpha = m.t > now ? 0.3 : 1;
         if (m.kind === 'kill') pill(x - 1, x + 1, m.up ? mid - 13 : mid + 7, 6, m.color);
         else if (m.kind === 'half') { g.globalAlpha = 1; g.fillStyle = P.half; g.fillRect(Math.round(x) - 0.5, mid - 8, 1, 16); }
+        else if (m.kind === 'timeout') { g.globalAlpha = m.t > now ? 0.55 : 1; g.fillStyle = P.timeout; g.fillRect(Math.round(x) - 3, mid - 6, 2, 12); g.fillRect(Math.round(x) + 1, mid - 6, 2, 12); }
         else { g.globalAlpha = m.t > now ? 0.55 : 1; pill(x - 3, x + 3, mid - 5, 10, m.kind === 'defuse' ? P.defuse : P.bomb); }
       }
       g.globalAlpha = 1;
-      // the head: a white dot with a halo, the time above it (DOM tip)
+      // the head: a white dot with a halo
       g.fillStyle = P.halo; g.beginPath(); g.arc(xt, mid, 9 + 4, 0, Math.PI * 2); g.fill();
       g.shadowColor = 'rgba(0,0,0,0.5)'; g.shadowBlur = 8; g.shadowOffsetY = 2;
       g.fillStyle = P.head; g.beginPath(); g.arc(xt, mid, 9, 0, Math.PI * 2); g.fill();
       g.shadowColor = 'transparent'; g.shadowBlur = 0; g.shadowOffsetY = 0;
-      const tip = C2.ui.fmtTime(Math.max(0, now - this.base));
-      if (this.tip.textContent !== tip) this.tip.textContent = tip;
-      this.tip.style.left = Math.round(xt) + 'px';
+      this.valueTextAt(now);
+      this.tipAt(now, xt);
+      this.drawn = this.drawKey(now); this.drawnAt = now;
     }
   }
 

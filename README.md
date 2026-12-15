@@ -3,7 +3,8 @@
 A single-page replay viewer for **Call of Duty 2** demos (`.dm_1`): CoD2 1.0 – 1.3 and CoD2x 1.4,
 stock servers and zPAM. Drop a demo on the page and watch the match top-down in **2D** or in the
 **real map in 3D**; toggle between the two at any time - the time, the selected player and the filters
-stay as they are. Modeled on cod4-demo3d, a Call of Duty 4 demo viewer (same layout, controls and panels).
+stay as they are. Modeled on cod4-demo, a Call of Duty 4 demo viewer: the same docked layout, player bar, controls and panels
+(its UI redesign of December 2026, brought over in steps).
 Source: [github.com/TiPSYSPiT/cod2-demo](https://github.com/TiPSYSPiT/cod2-demo) (also linked in the
 top bar).
 
@@ -18,19 +19,21 @@ with the site (the whole site without the sample demos: ~750 MB in ~4,200 files,
 
 | Part | What it does |
 |---|---|
-| Top bar | **2D / 3D** toggle (key `V`; a demo opens in 3D, in the first person of the player who recorded it, with the game's sounds on at 20 % - view, camera, sound and volume the viewer changed are remembered instead), **Match details** (chart icon: scoreboard, round by round, chat, events), **Export JSON** (file icon), **GitHub** (the source), **Open demo** |
+| Layout | The viewer is docked edge to edge: the icon **rail** and the **sidebar** on the left, the view (2D or 3D) in the middle, the **kill feed column** on the right, the **player bar** and a **status line** (rounds, kills, HS %, players, map and mode, protocol, load time) below. Nothing lies over the view but its own hints, the fullscreen button and the game's HUD |
+| Top bar | The file name; the **score pill** (the score at the playback time, the round and its time; after a plant the **bomb timer** - the server's own countdown clock, also next to the bomb in 2D; click a team's name to rename it); **2D / 3D** (key `V`; a demo opens in 3D, in the first person of the player who recorded it, with the game's sounds on at 20 % - view, camera, sound and volume the viewer changed are remembered instead), **Copy link** (a demo opened by link), **Match details** (scoreboard, round by round, chat, events), **Export JSON**, **Sidebar** (`S`), **Kill feed** (`K`), **GitHub** (the source), the version, **Open demo** |
 | Start screen | The page's scripts are deferred (fetched in parallel - the page's Content-Security-Policy meta tag stops Chrome's look-ahead fetching). While the page loads, an indicator under the drop text: what is loading (the steps of the page - page and styles, fonts, demo parser, map index and names, match analysis, interface and 2D map, app modules - with the files and kB received), a bar, the time per step and in all (ms under 1 s, then s). It shows only after 150 ms (a fast load never flashes it) and fades out when the viewer is ready; the times stay in the version label's tooltip. A file that does not load or an error is shown there with a Reload button. A demo picked or dropped before the viewer is ready is kept and opened when it is |
-| Score pill | Over the view: the score at the playback time, the round and its time, map and mode; after a plant the **bomb timer** (the server's own countdown clock; also next to the bomb in 2D) |
-| Rail (left) | Icon buttons with popovers: **Layers** (names, trails 5 s (off by default), kill lines, the recording player's hits from zPAM's damage log, last known position, dropped weapons (2D, off by default), grenade types, the map's intermission camera and hurt triggers; in 2D the map background), **Heatmap** (2D), **Camera** and **Display** (3D: players, X-Ray, props, effects, kill feed, bullet tracers, enemy names, head icons, grenades and dropped weapons, shell casings, shadows, sound and volume), **Match info** (final score on request, map, mode, ruleset, server, POV, length, record date, protocol, the map data details; the **rules** - friendly fire, kill cam, limits, the bomb timer, antilag, zPAM's weapon limits -; zPAM's **match info** - teams, round, half, match time, timeouts; keyboard shortcuts) |
-| Drawer (right) | Round and status; per team the faction's icon, the side, score and alive bars, per player the weapon in hand (kill icon) and K / D up to now. Click a player to select them (highlighted in 2D and 3D, followed by the 3D cameras); the eye shows / hides a player, the chart icon opens the player's stats. Below it the kill feed & bomb: the game's own kill icons and bomb plants / defuses, the entry at the playback time highlighted, click one to jump to 2 s before it (that entry stays the highlighted one); separators mark each round ("R11" - from the same round detection as the timeline and the score pill; the current round's in the accent, click one for the round's start), the warmup and each halftime / side switch (also every overtime swap). Sections fold, the drawer hides (both remembered) |
-| Scoreboard | Hold `Tab`: the game's scoreboard (the last scores the server sent) over the view - 2D, 3D, first person and fullscreen -, gone when `Tab` is released or the window loses the focus. Only the viewer's own `Tab` shows it, not the demo's (the recording player's scoreboard, the intermission); in a form field, a dropdown, a popover or a dialog `Tab` moves the focus as usual. Not part of the video export |
-| Loading a demo | The steps of its start with their times, from the moment the file was picked: download (a link), reading, parsing (real progress), the match analysis, then the view's own - 3D: its code, the map geometry (%), shaders, textures (n of m), map models, lighting, the first frame; 2D: the map image. Shown in place of the drop area, then as a small panel over the view that fades out when everything is in; the times stay in the Match info popover |
-| FPS counter | Layers, *Viewer*, *FPS counter* (off by default, remembered for the browser session): the frames per second the view draws and the mean time between them ("144 FPS · 6.9 ms"), top right under the fullscreen button, in 2D, 3D, first person and fullscreen; updated twice a second, "idle" while a paused view draws nothing. Not part of the video export |
-| Fullscreen | The button at the top right (or `F`; in the free-fly camera `F` stays "down"): only the view (2D or 3D) with its HUD fills the screen - top bar, score pill, rail, panel and player bar hidden. The player bar slides in over the view when the mouse comes to the bottom of the screen (or on a touch, or briefly on a `←` / `→` seek) and out 2 s after the mouse left, not while the mouse is on it, the playhead is dragged or a dropdown is open; the view and the HUD do not move. The cursor and the exit button go when the mouse rests over the view. `Esc` or the button returns |
-| Player bar (bottom) | ⏪ / ⏩ 5 s (`←` / `→`), play / pause (`Space`), the time, the timeline (rounds as segments underlined in the winner's colour, kills as ticks - one team above, the other below -, bomb plants / defuses, halftimes; under it the **round labels** - "R11", "HT", "Warmup" and the like, from the same list as the kill feed's separators, thinned out to "11" or every 2nd, 5th... number when the bar is short; hovering the lane shows "Round 11 – 10:44, score 5:5" also for a round without a label, a click jumps to the round's start), range (whole match or one round), 0.5–4× speed, export range `[ ]` (`I` / `O`), **Export video** |
+| Rail and sidebar (left) | The rail's icon buttons open the sidebar at their section; the sections fold (an accordion; at the start only Layers is open, the Players section's folding is remembered). **Players**: round and status; per team the faction's icon, the side, score and alive bars, per player the weapon in hand (kill icon) and K / D up to now; click a player to select them (highlighted in 2D and 3D, followed by the cameras), the eye shows / hides a player, the chart icon opens the player's stats. **Layers** (both views: names, trails 5 s (off by default), kill lines, the recording player's hits from zPAM's damage log, last known position, dropped weapons (2D, off by default), grenade types, the map's intermission camera and hurt triggers, the FPS counter; in 2D the *Map* group with the background). 2D: **Heatmap**, **Inspect** (the tilted see-through map, key `L`). 3D: **Camera** (the player, *Reset free camera*, the first-person options and the 13 HUD parts) and **Display** (players, X-Ray, props, effects, kill feed, bullet tracers, enemy names, head icons, grenades and dropped weapons, shell casings, shadows, sound and volume; **Reset to defaults**). **Match info** (final score on request, map, mode, ruleset, server, POV, length, record date, protocol, the snapshot rate, the map data details; the **rules** - friendly fire, kill cam, limits, the bomb timer, antilag, zPAM's weapon limits -; zPAM's **match info** - teams, round, half, match time, timeouts; the load times; the keyboard shortcuts). The sidebar hides (`S`, remembered) |
+| Kill feed column (right) | The kills as rows - time, attacker, weapon (the game's kill icon, with the headshot icon), victim - and the bomb plants / defuses across the row; a zPAM phase other than live (ready-up, timeout) as a badge. The entry at the playback time is highlighted; click one to jump to 2 s before it (that entry stays the highlighted one). Separators mark each round ("R11" - from the same round detection as the timeline and the score pill; the current round's in the accent, click one for the round's start), the warm-up and each half-time / side switch (also every overtime swap). **Filters**: the round, a player (as attacker or victim; grouped by team), only headshots, reset; the count in the header ("12 of 171 kills"). The column hides (`K`, remembered) |
+| Scoreboard | Hold `Tab`: the game's scoreboard (the last scores the server sent) over the view - 2D, 3D, first person and fullscreen -, gone when `Tab` is released or the window loses the focus. Only the viewer's own `Tab` shows it, not the demo's (the recording player's scoreboard, the intermission); in a form field, a menu or a dialog `Tab` moves the focus as usual. Not part of the video export |
+| Loading a demo | The steps of its start with their times, from the moment the file was picked: download (a link), reading, parsing (real progress), the match analysis, then the view's own - 3D: its code, the map geometry (%), shaders, textures (n of m), map models, lighting, the first frame; 2D: the map image. Shown in place of the drop area, then as a small panel over the view that fades out when everything is in; the times stay in the Match info section and the status line |
+| FPS counter | Layers, *Viewer*, *FPS counter* (off by default, remembered for the browser session): the frames per second the view draws, the mean time between them and the longest gap ("144 FPS · 6.9 ms · max 12 ms"; paused while the page is hidden), top right under the fullscreen button, in 2D, 3D, first person and fullscreen; updated twice a second, "idle" while a paused view draws nothing. Not part of the video export |
+| Fullscreen | The button at the top right of the view (or `F`; in the free-fly camera `F` stays "down"): the view with its HUD fills the screen - top bar, rail, sidebar and status line hidden. The player bar slides in over the view when the mouse comes to the bottom of the screen (or on a touch, or briefly on a `←` / `→` seek) and out 2 s after the mouse left, not while the mouse is on it, the playhead is dragged or a menu of the bar (the speed menu) is open; the kill feed column floats on the right and fades with the cursor when the mouse rests. The view and the HUD do not move. `Esc` or the button returns |
+| Player bar (bottom) | Two rows, 92 px high (cod4-demo's). **The timeline** over the whole width: rounds as segments underlined in the winner's colour, kills as ticks (one team above, the other below), bomb plants / defuses, half-times, zPAM timeouts as a pause sign; the time over the playhead while the pointer is on the timeline, drags the playhead or the keyboard is on it; under it the **round labels** ("R11", "HT", "Warmup" - from the same list as the kill feed's separators, thinned out to "11" or every 2nd, 5th... number when the bar is short); hovering shows the time tip ("Round 11 – 10:44, score 5:5"), a click on a label jumps to the round's start; for assistive technology a slider. **The controls**: previous / next round (`Shift` + `←` / `→`), ⏪ / ⏩ 5 s (`←` / `→`), play / pause (`Space`), the time; the round buttons in the winner's colour where they all fit (else "Round 6 / 24 · 1st half"); the **speed** menu 0.1×, 0.25×, 0.5×, 1×, 2×, 4× (`−` / `+`); **Cam** (POV / Follow / Free, `C`), **XRay** (off / 1 / 2, `X`, 3D), **Chat** (off / CoD2 original / custom, `T`), **Damage** (`G`, zPAM demos), **HUD** (`H`: a master switch - the game HUD, the viewer's kill feed and the names in both views; the 13 HUD parts keep their values); mute (`M`) and volume (3D); range (whole match or one round), export range `[ ]` (`I` / `O`), **Export video**. Frame stepping: `,` / `.` one snapshot back / forward (held: repeated), `Shift` + `,` / `.` 0.5 s; a step pauses and stays in the round and the range |
+| Chat | The bar's **Chat** button or `T`: off -> **CoD2 original** (the default, kept for the visit) -> **custom** -> off, in 2D, 3D and fullscreen, following seeks and every speed. *CoD2 original* is the game's own chat as the 1.3 client draws it (CoD2x's reconstruction of `CG_AddToTeamChat` / `CG_DrawChatMessages`): the server's chat lines localized, cut after 89 characters, the newest 8 lines for 12 s with the last 200 ms faded, at the game's chat position on the 640 × 480 screen, the small font with the colour codes on the game's `hudcolorbar`; client dvars the server set for the recording player win; the quick messages ("Great shot!") in the game's English. In the 2D view a line is at least 16 px high (the game's size follows the view's height), as long as the longest line shown still fits the view; the 3D view and the export keep the game's size. *Custom*: readable lines, the sender in the team colour, "(Team)" / "(Dead)" tags. The 3D video export draws the chat in the game's look while it is on |
+| Damage list | The bar's **Damage** button or `G` (off by default, kept for the visit): zPAM's damage log of the recording player at the view's right, grouped by victim - the victim in the team colour with the damage summed, per hit the amount and the hit location, a headshot in yellow, the hit that killed in red, a grenade's splash named; 4 groups, 6 lines, 5 s, empty at each round's start; hidden under the `Tab` scoreboard. CoD2's limits: zPAM logs only the recording player's rifle, scoped, shotgun and grenade hits (with another player in view the list says so), and stock CoD2 has no damage per hit - there the button is disabled |
 | Match details | **Weapons** (every weapon of the demo with the weapon file's numbers - damage and falloff in metres, hit-location multipliers, hits to kill, RPM, clip, reload, ADS, speed - and how it was used: kills, HS %, average kill distance, users; in zPAM demos the damage model checked against zPAM's damage log), Scoreboard (score, K / A / D, K/D, HS %, TK, nade kills / deaths, opening duels won–lost, trade kills, rounds with 3+ kills, clutches won / played, in zPAM 3 demos zPAM's own score and damage count, plants / defuses per player, halves; names in their colour codes), round-by-round table with win reasons and round times from the round clock (after zPAM's strat time), per round the first blood, 3K+ rounds, the clutches (1vX) and the trades, and in zPAM demos zPAM's **round report** of the recording player (his hits with damage and hit location, how he was killed) and zPAM's **damage log** (every rifle / scoped / shotgun / grenade hit he made: victim, damage, the victim's health before it, hit location, weapon, distance; also in his stats and as hit markers on the 2D map), chat, events (joins, team changes, ready-up, halftime, timeouts, bomb; optional: weapon and ammo pickups, out of grenades); the player stats show the ping over time |
 
-**2D** – stock CoD2 has no minimap image, so the 2D view offers (Layers popover, *Background*):
+**2D** – stock CoD2 has no minimap image, so the 2D view offers (Layers section, *Map*, *Background*):
 - **Render**: a top-down render of the map's BSP (textures, lightmaps, props, wall outlines),
   aligned to world coordinates by construction;
 - **zPAM radar**: zPAM 4.09's hand-made radar image for the 16 maps that have one, placed with its
@@ -41,7 +44,7 @@ It shows players with team colours, names and view cones, trails, kill lines, de
 flights and smoke / explosion circles, the bomb sites (A / B) and the planted bomb, the **dropped weapons** (the
 game's weapon icon, turned the way the weapon lies) and, as Layers *Map*, the map's intermission camera and its
 hurt triggers (the kill planes under the map, water, with their damage). Wheel zooms,
-dragging pans, double-click resets, `Q` / `E` (or the map tools bottom right) rotate in 90° steps. The **heatmap** button offers
+dragging pans, double-click resets, `Q` / `E` (or the map tools bottom right) rotate in 90° steps. The **Heatmap** section offers
 positions, kills, deaths, grenade landings, smokes and shots, filtered by team, side and player.
 
 **3D** – the map geometry from the `.d3dbsp` (textures, lit as the game's world shader lights it: the baked
@@ -53,7 +56,7 @@ as its script sets it - exponential with its colour and density on the stock map
 versions -, textures up to 1024 px with the GPU's full anisotropic filtering), the map's static models (misc_model props:
 crates, sandbags, trees, vehicles, and the bomb-site objects; lit as the game lights them - from the light grid at their centre,
 or the compiler's ground light for the models made for it - with their normal, specular and detail maps; with the
-game's **LODs**: the coarser meshes by distance and field of view, bushes gone past the game's cull distance), the **players** (Display popover, *Players*: *Models* = the game's own
+game's **LODs**: the coarser meshes by distance and field of view, bushes gone past the game's cull distance), the **players** (Display section, *Players*: *Models* = the game's own
 character models - body, head and helmet or hat (on the head's `j_helmet` bone, as the game attaches it) from the demo's client state, the weapon in hand in their
 right hand - animated with the legs / torso animations the demo sends (crossfaded from the pose on screen, also when a
 change comes in the middle of the previous crossfade - no pops; runs, walks and
@@ -64,7 +67,7 @@ legs follow diagonal movement while the upper body and head aim with the view's 
 rolls and shifts the upper body, prone players tilt with the slope), lit as the game lights its models -
 from the map's light grid (the baked light from 8 directions at their position, plus the sun where it
 reaches them), optionally a team-coloured ring at the feet (Display: *Player rings*, off by default), and the corpses playing their death animation where the game puts them (falling, sliding with the animation, tilted to the slope they come to rest on); *Simple* = capsules,
-standing / crouched / prone), optionally a view line from the eyes using their real pitch (Display: *View lines*, off by default; the selected player's own ring stays), **X-Ray** (Display popover or key `X`:
+standing / crouched / prone), optionally a view line from the eyes using their real pitch (Display: *View lines*, off by default; the selected player's own ring stays), **X-Ray** (Display section, the bar's XRay button or key `X`:
 *Player* = living players behind walls and props as a silhouette in the team colour, *Player + name* = also
 every name, with a badge for a player out of sight; remembered for the browser session), the mounted
 **MGs** turning with their user's aim (the user's own weapon hidden meanwhile), the S&D bomb-site targets
@@ -73,7 +76,7 @@ trainer's targets and "Map supports Training" sign outside ready-up, the LAN pos
 script spawns** (mp_toujane_fix: the plaster under the A roof; zPAM's fixes of the stock maps - roof and window pieces
 on Toujane, box lids, fence posts, shelves and stairs on Burgundy, Carentan, Dawnville and Harbor, and the wrecks of
 Toujane's tank and armoured car after the explosion - shown when the demo's server ran that script: it precached the model), the game's own **particle effects**
-(Display popover, *Effects*: *Game* = grenade explosions by the surface hit, smoke grenades, bullet impacts by
+(Display section, *Effects*: *Game* = grenade explosions by the surface hit, smoke grenades, bullet impacts by
 bullet type and surface, scripted effects, the map's ambient smoke, dust and fires when the server ran
 them (stock servers; zPAM's rules switch them off), every shot's muzzle flash at the weapon's muzzle and the game's
 **bullet tracers** (Display: *Bullet tracers*, off by default; as the server set them - zPAM gives every bullet one,
@@ -85,10 +88,10 @@ grenade, debris -, the **grenades in flight** (the game's grenade model, spinnin
 **dropped weapons** on the ground (Display: *Grenades and dropped weapons*, *Shell casings* - off by default; off, none is made -; the effects' dynamic
 lights are not drawn - their falloff is made in the game's renderer, not known), the game's **head icons** over the players (the team icon the server gives them, the talk
 balloon while a teammate talks in the voice chat, also as a speaker in the panel; in first person only what that player
-sees), the players' and corpses' **shadows** (Display popover: *Shadows*; soft shadows
+sees), the players' and corpses' **shadows** (Display section: *Shadows*; soft shadows
 along the map's sun, as the game's character shadows - the world's own shadows are in its lightmaps;
 `?shadows=off`), kill lines, death crosses, grenade arcs, the bomb and the site labels, a
-kill feed overlay and the game's **sounds** (Display popover: *Game sounds* and *Volume*, on at 20 % by default;
+kill feed overlay and the game's **sounds** (Display section: *Game sounds* and *Volume*, or the bar's mute and volume; on at 20 % by default;
 the click or drop that opens the demo starts the audio - a demo opened by a link shows "Click to enable sound"), chosen as the game's client chooses them: each weapon's shots (and the M1 Garand's last-shot ping),
 reloads, bolt / pump actions, the weapon switch, the grenade's pin pull and throw, melee by weapon and its hit,
 empty clicks; footsteps, jumps and landings by surface with the gear rattle, foliage, fall damage; bullet
@@ -103,14 +106,14 @@ zPAM's alias changes (its silenced stock switch sound). One alias variant by pro
 map by the engine's loadspec rule), its volume / pitch ranges, the distance falloff along the alias's curve (the game's
 `.vfcurve` files) and stereo panning at
 the camera; pausing or seeking cuts the sounds, the pitch follows the speed up to 2×, faster is silent. Cameras
-(Camera popover, `C` cycles):
+(the bar's **Cam** button or `C` cycles POV -> Follow -> Free, one camera state for the 2D and the 3D view; the
+viewer's choice is remembered; a demo without a POV starts in Free; Orbit is gone - Follow turns around the player):
 
 | Camera | Controls |
 |---|---|
-| Orbit | Left drag rotates, right drag pans, wheel zooms. Click a player to select them |
-| Free fly | Drag to look, `W A S D` to move, `R` / `F` for up / down, `Shift` for fast, wheel sets the speed |
-| Follow player | Travels with the selected player (or the POV's followed player). Drag to turn around them |
-| First person | The selected player's eyes (none selected: the demo's own view - the recording player, or whom he spectated) with their view angles (another player's arrive in whole degrees and units: smoothed, within half a degree / unit of the recording, so slow turns do not step), the **weapon in their hands**, the game's **crosshair** and the game's **HUD** (Camera popover: *Weapon*, *First person HUD*), the game's **camera shake** (near the bomb's explosion, on a firing MG42; Camera popover) and the flinch when hit; hold `Tab` for the game's **scoreboard** |
+| Free | Drag to look, `W A S D` to move, `R` / `F` for up / down, `Shift` for fast, wheel sets the speed. Click a player to select them. *Reset free camera* (Camera section) goes back to the overview. 2D: dragging the map switches to Free, the wheel zooms in any mode |
+| Follow | Travels with the selected player (or the POV's followed player). Drag to turn around them, wheel zooms. 2D: the selected player in the map's centre |
+| POV | The selected player's eyes (none selected: the demo's own view - the recording player, or whom he spectated) with their view angles (another player's arrive in whole degrees and units: smoothed, within half a degree / unit of the recording, so slow turns do not step), the **weapon in their hands**, the game's **crosshair** and the game's **HUD** (Camera section: *Weapon*, *First person HUD*), the game's **camera shake** (near the bomb's explosion, on a firing MG42; Camera section) and the flinch when hit; hold `Tab` for the game's **scoreboard** |
 
 **First-person weapon**: the game's own view models - the gun of the weapon file in the hands the server
 gave the player (American, British, Russian, German sleeves) - animated with the weapon's own view animations
@@ -139,8 +142,9 @@ legs animation (aiming) and their movement. All of it is part of the video expor
 
 **First-person HUD**: the game's own HUD, built from the game files (the HUD menu files, the fonts, the images,
 the English strings) and drawn as the 1.3 client draws it: on the game's 640 × 480 screen scaled by the height
-and anchored to the edges (wide screens keep it at the corners), clear of the viewer's own controls. Parts
-(Camera popover, remembered for the browser session): **Compass** (the compass face turning with the view, the
+and anchored to the edges (wide screens keep it at the corners; a view narrower than 4:3, such as the docked view
+between both panels, gets a centred 4:3 area, so that no part runs into another); the docked view has none of the viewer's controls over it. Parts
+(Camera section, remembered for the browser session; the bar's **HUD** button hides them all at once): **Compass** (the compass face turning with the view, the
 teammates as arrows, the objectives such as the bomb sites and the bomb carrier, enemies only as a ping where
 they fire; CoD2's compass has no map image), **Team score** (the server's score display - the stock game's and
 zPAM's, shown and hidden when the server does it: zPAM shows it at strat time), **Kill feed** (the game's kill
@@ -175,11 +179,37 @@ maps, in the kill feed and the panels; the scoreboard shows each name in its col
 (`ui_scoreboard_*`); the viewer takes the final values from there - `≈` where only part of the match is in
 it, the column is left out for demos without (stock servers).
 
-**Narrow windows and touch screens**: below 1100 px the page becomes one column (the view with the rail
-and the score pill, the player bar right under it - sized so that it fits in the window -, then the drawer)
-and scrolls; the match details fill the screen. On a
-touch screen one finger pans the 2D map and two fingers pinch-zoom it; the 3D orbit camera turns with one
-finger and zooms / pans with two; the timeline seeks by touch.
+**Narrow windows and touch screens**: below 1100 px the sidebar and the kill feed column open over the view
+instead of beside it, one at a time (their buttons, `S` / `K`, a rail button), and a tap on the view closes them;
+both start closed there, and the wide window's remembered states are left as they are. The player bar wraps onto
+more rows. The match details fill the screen. On a touch screen one finger pans the 2D map and two fingers
+pinch-zoom it; in 3D one finger looks around in the free camera and turns around the player in Follow, two
+fingers zoom; the timeline seeks by touch.
+
+**Keyboard shortcuts** (also in the Match info section):
+
+| Key | What it does |
+|---|---|
+| `Space` | Play / pause |
+| `←` / `→` | 5 s back / forward |
+| `Shift` + `←` / `→` | Previous / next round |
+| `,` / `.` | One snapshot back / forward (held: repeated); `Shift`: 0.5 s |
+| `−` / `+` | Slower / faster (0.1× – 4×) |
+| `C` | Camera: POV / Follow / Free |
+| `T` | Chat: off / CoD2 original / custom |
+| `G` | Damage list (zPAM demos) |
+| `H` | HUD on / off (the game HUD, the kill feed, the names) |
+| `X` | X-Ray: off / player / player + name (3D) |
+| `L` | Inspect: the tilted map (2D) |
+| `Q` / `E` | Rotate the map (2D) |
+| `W A S D`, `R` / `F` | Free camera: move, up / down (`Shift`: fast; 3D) |
+| `M` | Mute (3D) |
+| `V` | Switch 2D / 3D |
+| `S` / `K` | Sidebar / kill feed column |
+| `F` | Fullscreen (in the free camera `F` is "down") |
+| `I` / `O` | Export range start / end |
+| `Tab` | Hold for the scoreboard |
+| `Esc` | Close a dialog, leave fullscreen |
 
 Deep links: `index.html?demo=demos/my.dm_1&view=3d&t=300&focus=name` loads a demo served from the same
 site (`?demo=` takes only a path on the site, no other website), opens the 3D view at 5:00 and selects the first player whose name contains "name";
@@ -199,17 +229,19 @@ https://tipsyspit.github.io/cod2-demo/?demoUrl=https%3A%2F%2Fexample.com%2Fdemos
 | Parameter | Value | Example |
 |---|---|---|
 | `demoUrl` | **required** - the demo's full `https://` address, URL-encoded | `demoUrl=https%3A%2F%2Fexample.com%2Fdemos%2Fmatch.dm_1` |
+| `d` | cod4-demo's short name of `demoUrl` (its links `?d=<URL>&t=<seconds>` work here too); used only when the link has no `demoUrl`, with the same checks (`https://` only) | `d=https%3A%2F%2Fexample.com%2Fdemos%2Fmatch.dm_1` |
 | `name` | the file name shown (and used for exports); default: from the server's `Content-Disposition` (if it exposes it, below), else the last part of the URL's path | `name=Final%20-%20Team%20A%20vs%20B.dm_1` |
 | `t` | start time on the player bar's clock: seconds or `mm:ss` / `h:mm:ss` (with `round`: from the round's start) | `t=95`, `t=1:35` |
 | `round` | play only this round (as the bar's *Range* list): its number, `24*` for a round interrupted by a timeout, `A` for an after-match | `round=7` |
 | `player` | select this player and follow them (the 3D camera's POV): the exact name, else the first name containing it; colour codes (`^1`) ignored | `player=szabo` |
 | `view` | `2d` or `3d` (default: `3d`, or the visitor's last choice) | `view=2d` |
-| `speed` | `0.5`, `1`, `2` or `4` | `speed=2` |
+| `speed` | `0.1`, `0.25`, `0.5`, `1`, `2` or `4` | `speed=2` |
 
 Everything also works in the hash (`#demoUrl=...&t=1:35`), which the browser does not send to the server; when a
 parameter is in both, the query wins. `focus=` is an older name of `player=`; `sound=off`, `cam=`, `shadows=off`
 (above) work in the query only. A parameter the demo does not have (a round, a player) or a value the viewer does not
-know is ignored with a short notice; without `demoUrl` the viewer works as before.
+know is ignored with a short notice; without `demoUrl` (or `d`) the viewer works as before. *Copy link* always writes
+`demoUrl`.
 
 **URL-encoding**: `demoUrl` (and `name`, `player`) must be encoded - in JavaScript `encodeURIComponent(url)`, in
 Python `urllib.parse.quote(url, safe='')`, in PHP `rawurlencode($url)`. Unencoded, a `&` or `#` in the demo's own
@@ -526,7 +558,7 @@ py tools/check_deploy.py check --url https://<user>.github.io/<repository>/
 
 ```
 LICENSE                           GPL-3.0 (the code; the game data: see "Credits and licence")
-index.html, css/                  page and styles (from cod4-demo3d)
+index.html, css/                  page and styles (cod4-demo's docked layout)
 js/c2/parser/                     CoD2 netcode: Huffman, bit reader, delta states, demo records
 js/c2/analysis/                   collector + DemoData (players, teams, kills, rounds, grenades, sounds)
 js/c2/common/, js/c2/ui/          constants, server commands, text; tables, 2D renderer, heatmap, export
@@ -535,12 +567,13 @@ js/view2d/, js/view3d/            the two views (3D: map loader, props, actors, 
                                   effects + light probe, sky, sound)
 assets/maps/                      map registry and 2D backgrounds (generated), assets/killfeed: icons,
                                   assets/fonts: the self-hosted fonts with their licences
-vendor/three/                     three.js r187 (build: three.module.js + three.core.js, OrbitControls; MIT licence)
+vendor/three/                     three.js r187 (build: three.module.js + three.core.js, OrbitControls - the Follow camera; MIT licence)
 maps3d/                           exported map data (generated)
 (cod2-assets)                     the Python export: C:/Claude/cod2-assets src/cod2ff/viewer (readers in src/cod2ff/formats;
                                   formerly cod2-ff); tools/cod2assets.py: where the audits find it
 tools/validate/                   alignment check;   tools/serve.py: local server
 tools/audit/                      release audits (site, maps, demos, UI, X-Ray)
+tools/ui-sync/                    which files match cod4-demo's and how (manifest.json) and the drift check (check.mjs)
 tools/perf/                       load / frame-time bench and CPU profiles (results in tools/perf/results, not committed)
 tools/gen_tables.py               generates js/c2/parser/tables.js
 docs/                             earlier review reports (October 2026; their items are in PLAN.md steps 60 - 66)
@@ -553,8 +586,9 @@ See [PLAN.md](PLAN.md) for the format notes, decisions and what is still open.
 
 The code is GPL-3.0 (see `LICENSE`). Projects it builds on or was checked against:
 
-- **cod4-demo3d** (GPL-3.0): the app shell, the match and replay model, the structure of the 2D and 3D views,
-  the panels and the video export are ported from it.
+- **cod4-demo3d** / **cod4-demo** (GPL-3.0): the app shell, the match and replay model, the structure of the 2D and
+  3D views, the panels and the video export are ported from it; in December 2026 cod4-demo's docked UI (layout, player
+  bar, kill feed column, camera button, frame stepping, chat and damage toggles, defaults and retries).
 - **cod2-demoparser**: the CoD2 demo format - records, the Huffman table, the net field tables.
 - **[CoD2x](https://github.com/callofduty2x/CoD2x)** by callofduty2x: its decompiled CoD2 1.3 client
   (`src/other`) is the reference the demo format, the net field tables, the events and the scoreboard command

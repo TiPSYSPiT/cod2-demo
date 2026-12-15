@@ -966,6 +966,14 @@ C2.define('build', function (C2) {
         whiz.sort((a, b) => a[0] - b[0]);
         return { events, local, loops, whiz, holds };
       })(),
+      // the time of every snapshot on the main map, relative, rising (Int32Array): the frame stepping's steps (Match.snapAfter /
+      // snapBefore) - the server's snapshot rate: 50 ms apart at sv_fps 20, 33 ms at 30
+      snapTimes: (() => {
+        const out = new Int32Array(col.snapN);
+        let m = 0;
+        for (let i = 0; i < col.snapN; i++) { const t = rel(col.snapTimes[i]); if (onMainMap(t) && (m === 0 || t > out[m - 1])) out[m++] = t; }
+        return out.slice(0, m);
+      })(),
       shotsSeen: Object.fromEntries([...col.shots].map(([cl, a]) => [cl, a.map(rel)])),
       turretShots: Object.fromEntries([...col.turretShots].map(([cl, a]) => [cl, a.map(rel)])),
       // the first-person weapon (viewanim.js): the recording player's weapon per snapshot (player state),

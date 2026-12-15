@@ -2,8 +2,10 @@
  * video export). Everything is the game's: the layout from the HUD menu files (ui_mp/hud.menu, the stock game's
  * or zPAM's: cod2-assets src/cod2ff/viewer/hud_export.py -> maps3d/_hud/hud.json), the fonts, images and strings from the game
  * files, and what the client code draws (the decompiled 1.3 client, cod2x/src/other):
- *   placement    CalcScreenPlacement: the 640 x 480 screen, one scale (height / 480) for both axes, anchored
- *                left / centre / right and top / centre / bottom - a wider screen keeps the HUD at its edges
+ *   placement    CalcScreenPlacement: the 640 x 480 screen, one scale for both axes (height / 480), anchored
+ *                left / centre / right and top / centre / bottom - a wider screen keeps the HUD at its edges; a
+ *                screen narrower than 4:3 (a docked view between the panels) gets a 4:3 area (width / 640,
+ *                centred in the height), so that no part runs into another
  *   fonts        UI_GetFontHandle: small / normal / big / extra big by the text's height on the screen
  *                (ui_smallFont 0.25, ui_bigFont 0.4, ui_extraBigFont 0.55); a text scale of 1 is 48 units high
  *   compass      CG_DrawPlayerCompassBack / the face (rotated by the view yaw - the map's north, with the
@@ -26,9 +28,11 @@
  * Exact for the recording player (the demo has one player state); for another player the compass, the
  * messages and the team score. */
 import { fetchJSON, fetchData } from './data.js';
+import { DEFAULTS } from '../app/defaults.js';
 
 const C2 = window.C2;
 const BASE = 'maps3d/_hud/';
+const bitmap = async rel => createImageBitmap(await (await fetchData('maps3d/' + rel)).blob());
 const D2R = Math.PI / 180;
 // the colour codes ^0 .. ^7 (g_color_table), ^8 / ^9: g_TeamColor_Allies / Axis (CL_LookupColor). The team colours
 // are the server's dvars - the game scripts set them per faction (American green, British blue, Russian red, German
@@ -81,10 +85,10 @@ const RECORDER_PARTS = new Set(['ammo', 'grenades', 'server', 'hitmarker', 'heal
 const SCORE_SPOTS = new Set(['6,28', '6,50', '36,26', '36,48', '49,26', '49,48']);
 const ENTITYNUM_WORLD = 1022;
 
-export const HUD_PARTS = [['compass', 'Compass', true], ['score', 'Team score', false], ['killfeed', 'Kill feed', true],
-  ['ammo', 'Ammo', true], ['grenades', 'Grenades', true], ['server', 'Server HUD', true], ['lowHealth', 'Low health', false],
-  ['health', 'Health bar', false], ['damage', 'Damage direction', false], ['hitmarker', 'Hit marker', true], ['stance', 'Stance', false], ['hints', 'Hints', false],
-  ['matchinfo', 'zPAM match info', false]];
+// [key, label, default] - the defaults: defaults.js DEFAULTS.hud
+export const HUD_PARTS = [['compass', 'Compass'], ['score', 'Team score'], ['killfeed', 'Kill feed'], ['ammo', 'Ammo'], ['grenades', 'Grenades'],
+  ['server', 'Server HUD'], ['lowHealth', 'Low health'], ['health', 'Health bar'], ['damage', 'Damage direction'], ['hitmarker', 'Hit marker'],
+  ['stance', 'Stance'], ['hints', 'Hints'], ['matchinfo', 'zPAM match info']].map(([k, label]) => [k, label, DEFAULTS.hud[k]]);
 
 const lower = (a, t) => { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] <= t) lo = m + 1; else hi = m; } return lo - 1; };
 const clamp01 = x => (x < 0 ? 0 : x > 1 ? 1 : x);
@@ -194,20 +198,38 @@ export class Hud {
     this.M = null;
   }
 
+  /** hud.json and the font image (once) -> true when texts can be drawn and localized (text, textWidth, localize) - all the
+   *  chat needs (chatOverlay.js): a fraction of the HUD's images */
+  loadText() {
+    if (!this.textReady) {
+      this.textReady = (async () => {
+        try {
+          const d = await fetchJSON(BASE + 'hud.json');
+          const atlas = await bitmap(d.fontImage.image);
+          this.textData = d;
+          this.fonts = new Fonts(d.fonts, atlas);
+          if (this.M) this.setMatch(this.M);
+          return true;
+        } catch (err) {
+          console.warn('HUD not available:', err.message);
+          return false;
+        }
+      })();
+    }
+    return this.textReady;
+  }
   /** hud.json, the font image and every HUD image (once) -> true when the HUD can be drawn */
   load() {
     if (!this.ready) {
       this.ready = (async () => {
         try {
           if (this.after) await this.after();             // (the map's textures first - view3d.js)
-          const d = await fetchJSON(BASE + 'hud.json');
-          const bitmap = async rel => createImageBitmap(await (await fetchData('maps3d/' + rel)).blob());
-          const atlas = await bitmap(d.fontImage.image);
+          if (!(await this.loadText())) return false;
+          const d = this.textData;
           await Promise.all(Object.entries(d.materials).map(async ([name, m]) => {
             if (m.image) { try { this.images.set(name, await bitmap(m.image)); } catch (err) { /* drawn as nothing */ } }
           }));
           this.data = d;
-          this.fonts = new Fonts(d.fonts, atlas);
           if (this.M) this.setMatch(this.M);
           return true;
         } catch (err) {
@@ -233,11 +255,12 @@ export class Hud {
     set('minRadius', 'cg_hudcompassminradius'); set('ping', 'cg_hudcompasssoundpingfadetime', x => x * 1000);
     set('objMaxRange', 'cg_hudobjectivemaxrange'); set('objMinAlpha', 'cg_hudobjectiveminalpha');
     const d = M.d, D = this.data;
-    if (!D) return;
+    // the team colours of ^8 / ^9 (the texts: also before the HUD's images are there - loadText)
     const sv = d.meta.dvars || {};
     this.allies = dvarColor(sv.g_TeamColor_Allies, TEAM_ALLIES);
     this.axis = dvarColor(sv.g_TeamColor_Axis, TEAM_AXIS);
-    this.fonts.codes = BASE_COLORS.concat([this.allies, this.axis]);
+    if (this.fonts) this.fonts.codes = BASE_COLORS.concat([this.allies, this.axis]);
+    if (!D) return;
     this.layout = (d.meta.zpamVersion && D.layouts.zpam) || D.layouts.stock;
     this.H = d.psHud || null;
     this.W = d.psWeapon || null;
@@ -304,10 +327,12 @@ export class Hud {
     return s;
   }
   teamColor(cl, t) { const s = this.side(cl, t); return s === 'allies' ? this.allies : s === 'axis' ? this.axis : WHITE; }
-  /** a localized string: a reference -> the English text; "REF\x15param\x14REF2..." with &&1, &&2 */
-  localize(s) {
+  /** a localized string: a reference -> the English text; "REF\x15param\x14REF2..." with &&1, &&2; more: texts for
+   *  references the HUD's strings do not have (the chat's quick messages) */
+  localize(s, more) {
     if (!s) return '';
-    const S = this.data.strings;
+    const S0 = (this.data || this.textData).strings;
+    const S = more ? new Proxy(S0, { get: (o, k) => (o[k] != null ? o[k] : more[k]) }) : S0;
     const parts = s.split(/([\x14\x15])/);
     const head = parts[0];
     const params = [];
@@ -324,8 +349,14 @@ export class Hud {
   /** the screen: device pixels, the safe area (insets: the viewer's own controls over the canvas) */
   screen(g, w, h, insets) {
     const i = insets || { l: 0, t: 0, r: 0, b: 0 };
-    const aw = Math.max(1, w - i.l - i.r), ah = Math.max(1, h - i.t - i.b);
-    this.S = { g, w, h, l: i.l, t: i.t, aw, ah, s: ah / 480 };
+    const aw = Math.max(1, w - i.l - i.r);
+    let t = i.t, ah = Math.max(1, h - i.t - i.b);
+    // (one scale for both axes: the height's; where the safe area is narrower than 4:3 (a docked view between the
+    //  panels) the width's, and the 640 x 480 area centred in the height - the parts anchored left and right as far
+    //  apart, and the ones anchored top and bottom as near, as on a 4:3 screen: none runs into another)
+    const s = Math.min(ah / 480, aw / 640);
+    if (ah > 480 * s + 0.5) { t += (ah - 480 * s) / 2; ah = 480 * s; }
+    this.S = { g, w, h, l: i.l, t, aw, ah, s };
   }
   /** img resampled once to twice the w x h it is drawn at (halved step by step, then to that size) when the file is
    *  much larger than drawn: the compass face, 512 px drawn at ~210 and rotated, was minified 2.5x by one bilinear

@@ -4,14 +4,14 @@
  * intermission, zPAM's) is left out, and the video exports never draw it. */
 import { Hud } from '../view3d/hud.js';
 
-/** the viewer's controls over a canvas (rail, score, drawer, the playback bar) as the HUD's safe area: per control the
- *  canvas edge it hugs, inset past it (device pixels) */
+/** the viewer's controls that can lie over a canvas as the HUD's safe area: per control the canvas edge it hugs, inset
+ *  past it (device pixels). The docked layout keeps them beside the view; the kill feed and the player bar float over it
+ *  only in fullscreen (skipped there: they come and go with the mouse) and on a narrow window (a panel opened over the view) */
 export function uiInsets(canvas, dpr) {
   const c = canvas.getBoundingClientRect(), ins = { l: 0, t: 0, r: 0, b: 0 }, gap = 8;
-  // (in fullscreen the player bar floats over the view only while the mouse is at the bottom: the HUD stays put)
   const fs = !!document.fullscreenElement;
-  for (const sel of ['#rail', '#overview', '#drawer', '#controls']) {
-    if (fs && sel === '#controls') continue;
+  for (const sel of ['#sidebar', '#drawer', '#controls']) {
+    if (fs && sel !== '#sidebar') continue;
     for (const e of document.querySelectorAll(sel)) {
       const r = e.getBoundingClientRect(), cs = getComputedStyle(e);
       if (!r.width || !r.height || cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue;

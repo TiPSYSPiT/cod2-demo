@@ -5,6 +5,22 @@
   'use strict';
   const { el, clear, coloured, fmtTime, na, approx } = C2.ui;
 
+  /** the snapshot rate: the most common time between two snapshots (d.snapTimes) - the server's sv_fps as the recording client
+   *  received it (20 / s: 50 ms, zPAM's 30 / s: 33 ms); a pause or a map change does not lower it, as a count over the length
+   *  would. -> a Match info card, or null without the times */
+  function snapshotCard(d) {
+    const T = d.snapTimes;
+    if (!T || T.length < 2) return null;
+    const gaps = new Map();
+    for (let i = 1; i < T.length; i++) { const g = T[i] - T[i - 1]; if (g > 0 && g < 1000) gaps.set(g, (gaps.get(g) || 0) + 1); }
+    const top = [...gaps].sort((x, y) => y[1] - x[1])[0];
+    if (!top) return null;
+    const rate = Math.round(1000 / top[0]);
+    const n = card('Snapshots', rate + ' per second', 'every ' + top[0] + ' ms · ' + T.length.toLocaleString('en') + ' in all');
+    n.title += ' - the rate the recording client received the server\'s snapshots at (its sv_fps: 20 = 50 ms, 30 = 33 ms) - the frame stepping\'s step (, / .)';
+    return n;
+  }
+
   /** one compact item: "LABEL value · sub" on one line, cut with an ellipsis; the full text is the tooltip */
   function card(label, value, sub, cls) {
     const node = el('div', { class: 'ov-item ' + (cls || '') },
@@ -14,7 +30,7 @@
     return node;
   }
 
-  const FINAL_KEY = 'cod2demo3d.showFinalScore';
+  const FINAL_KEY = 'cod2demo.showFinalScore';
   let live = null;                   // the score card's live parts (render -> update)
 
   const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
@@ -105,12 +121,13 @@
         'Final ' + A.wins + ' : ' + B.wins + '  ·  ', halves.map((h, i) => [i ? '  ·  ' : '', h]), initial ? '  ·  recording started at ' + d.initialScore.A + ':' + d.initialScore.B : '');
       finalLine.title = finalLine.textContent;
       const toggle = el('button', { class: 'score-final-toggle', type: 'button', title: 'The result of the match (a spoiler while you watch)' });
-      const showFinal = on => {
+      // (remembered only when the viewer clicks it: a default is not saved as a choice - defaults.js)
+      const showFinal = (on, user = false) => {
         finalLine.hidden = !on;
         toggle.textContent = on ? 'Hide final score' : 'Show final score';
-        try { localStorage.setItem(FINAL_KEY, on ? 'on' : 'off'); } catch (err) { /* not stored */ }
+        if (user) try { localStorage.setItem(FINAL_KEY, on ? 'on' : 'off'); } catch (err) { /* not stored */ }
       };
-      toggle.onclick = () => showFinal(finalLine.hidden);
+      toggle.onclick = () => showFinal(finalLine.hidden, true);
       let stored = null;
       try { stored = localStorage.getItem(FINAL_KEY); } catch (err) { /* default */ }
       showFinal(stored === 'on');
@@ -146,6 +163,7 @@
       card('Mode', m.gametypeDisplay || na('no game type'), m.gametype),
       card('Ruleset', ruleset),
       card('Protocol', m.protocolLabel, m.gameVersion ? m.gameVersion.split(' ')[0] : null),
+      snapshotCard(d),
       card('Server name', m.hostname ? coloured(m.hostname) : na('no sv_hostname in the serverinfo'), m.serverVersion || null),
       card('Demo POV', m.povClient != null ? app.playerNode(m.povClient) : na('no recording client number'), m.povClient != null ? 'client ' + m.povClient : null),
       card('Length', fmtTime(m.durationMs), (m.stats ? m.stats.snapshots.toLocaleString('en') + ' snapshots' : '')),

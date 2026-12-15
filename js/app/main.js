@@ -1,6 +1,7 @@
 /* App shell: file loading (worker), the app facade the shared UI modules expect, the 2D/3D
- * toggle, the rail of view options with its popovers, the drawer, the match-details overlay and
- * keyboard shortcuts. One Replay (shared state) per demo. */
+ * toggle, the docked layout of cod4-demo (the icon rail and the sidebar of option sections, the kill
+ * feed column, the status line), the match-details overlay and keyboard shortcuts. One Replay (shared
+ * state) per demo. */
 import { Match } from './match.js';
 import { Replay } from './replay.js';
 import { View2D } from '../view2d/view2d.js';
@@ -10,6 +11,9 @@ import { linkParams, checkUrl, download, parseTime, shareUrl, cleanName, nameFro
 import { migrateSettings } from './settings.js';
 import { ScoresOverlay } from './scoresOverlay.js';
 import { LoadTrack } from './loadSteps.js';
+import { FrameStepper } from './frameStep.js';
+import { explainImportError, resolveSpecifier } from './moduleCheck.js';
+import { DEFAULTS, PREFIX, FPS_KEY } from './defaults.js';
 import '../c2/ui/killfeed.js';           // C2.killfeed: the kill feed of the 3D view and of both video exports
 
 migrateSettings();                    // (before the first read of a remembered setting)
@@ -17,8 +21,9 @@ migrateSettings();                    // (before the first read of a remembered 
 const C2 = window.C2;
 const { el, clear, coloured, teamClass, icon } = C2.ui;
 const $ = id => document.getElementById(id);
-const VIEW_KEY = 'cod2demo3d.view2';        // '2d' / '3d' (default 3d): written only by the user's own switch
-const DRAWER_KEY = 'cod2demo3d.drawer';      // 'open' / 'closed' and '.teams' / '.feed' ('closed': section folded)
+const VIEW_KEY = PREFIX + 'view2';        // '2d' / '3d' (default 3d): written only by the user's own switch
+const DRAWER_KEY = PREFIX + 'drawer';      // the kill feed column: 'open' / 'closed'; '.teams': the Players section ('closed': folded)
+const SIDEBAR_KEY = PREFIX + 'sidebar';    // the sidebar: 'open' / 'closed'
 
 // source: the link the demo came from (openLink; null: dropped / picked); download: its download (an AbortController);
 // pageLink: the page was opened with a demoUrl
@@ -28,9 +33,8 @@ try { const v = localStorage.getItem(VIEW_KEY); if (v === '2d' || v === '3d') st
 const scores = new ScoresOverlay($('viewport'));   // the scoreboard while Tab is held
 /* the FPS counter (Layers, Viewer, FPS counter: replay.js): off by default, remembered for the session; its module
  * (fps.js) is loaded only once it shows - not part of the page's start (PLAN.md step 112) */
-const FPS_KEY = 'cod2demo.fps';
 const fps = {
-  on: (() => { try { return sessionStorage.getItem(FPS_KEY) === 'on'; } catch (err) { return false; } })(),
+  on: (() => { try { const v = sessionStorage.getItem(FPS_KEY); return v === 'on' ? true : v === 'off' ? false : DEFAULTS.viewer.fps; } catch (err) { return DEFAULTS.viewer.fps; } })(),
   shown: false, meter: null, loading: null,
   /** user: the user's switch (remembered for the session) */
   set(on, user = false) {
@@ -44,7 +48,7 @@ const fps = {
     if (this.meter) { this.meter.set(this.on && this.shown); return; }
     if (this.on && this.shown && !this.loading) {
       this.loading = import('./fps.js').then(m => {
-        this.meter = new m.FpsMeter($('viewport'), () => (state.replay ? state.replay.frames : 0));
+        this.meter = new m.FpsMeter($('viewport'), () => (state.replay ? state.replay.readFrames() : { frames: 0, max: 0 }));
         this.sync();
       }, err => console.warn('The FPS counter could not be loaded:', err.message));
     }
@@ -117,6 +121,8 @@ const app = {
     return cssVar(key === state.blueTeam ? '--team-blue' : '--team-red');
   },
   get blueTeam() { return state.blueTeam; },
+  /** the HUD (hud.js: the game's fonts, strings, team colours) the Tab scoreboard and the chat draw with - one for both */
+  get hud() { return scores.hud; },
   fps,
   /** from the details tabs: close the overlay and jump to 2 s before t */
   gotoMap(t, roundIndex) {
@@ -184,9 +190,8 @@ function reset() {
   if (state.download) { state.download.abort(); state.download = null; }
   $('error').hidden = true;
   clear($('warnings'));
-  closePop();
   $('viewer').hidden = true;
-  for (const id of ['export-btn', 'details-btn', 'view-toggle', 'share-btn', 'progress-cancel']) $(id).hidden = true;
+  for (const id of [...SHOWN_WITH_DEMO, 'share-btn', 'progress-cancel']) $(id).hidden = true;
   for (const n of document.querySelectorAll('.link-start')) n.remove();
   document.body.classList.remove('loaded');
   if (state.replay) { scores.setReplay(null); state.replay.destroy(); state.replay = null; }
@@ -210,8 +215,10 @@ function newTrack(download = null) {
   T.add('read', 'Reading the file', 'Reading the file', 2).add('parse', 'Parsing', 'Parsing the messages', 25).add('analyse', 'Match analysis', 'Analysing the match', 10);
   if (opens3d()) for (const [k, label, doing, w] of STEPS_3D) T.add(k, label, doing, w);
   else T.add('image', 'Map image', 'Loading the map image', 3);
+  // (the map's files are watched from now: asked for while the demo is parsed - "cache" on the Map geometry step)
+  if (opens3d()) T.watch('world', n => /\/maps3d\/[^/]+\/world\.(json|bin)/.test(n));
   T.attach({ now: $('progress-label'), total: $('progress-total'), fill: $('progress-fill'), steps: $('progress-steps') });
-  T.onFinish = () => { if (rail.open && rail.open.p.key === 'info') fillInfo(rail.open.p.node); };
+  T.onFinish = () => { refreshInfo(); if (state.data) fillStatus(state.data); };
   return T;
 }
 /** the current load's steps, when they still run (the views report through replay.loadTrack) */
@@ -230,6 +237,9 @@ async function load(file, source = null, T = null) {
   let buffer;
   try { buffer = await file.arrayBuffer(); }
   catch (err) { return loadId === state.loadId ? fail('The file could not be read: ' + err.message) : undefined; }
+  // (a viewer script the browser did not load: loaded again first - the worker is built from the loaded modules; cod4-demo's)
+  try { await C2.scriptsReady(); }
+  catch (err) { return loadId === state.loadId ? fail('The demo could not be analysed: ' + err.message + '.') : undefined; }
   // (another file was opened while this one was read: that load goes on - this one must not take its worker)
   if (loadId !== state.loadId) return;
   T.end('read');
@@ -327,6 +337,7 @@ async function openLink(params) {
   const shown = source.name || nameFromUrl(url) || url.hostname;
   $('file-name').textContent = shown;
   const T = newTrack('Downloading ' + shown + ' from ' + url.hostname);
+  T.watch('download', n => n === url.href);           // ("cache": the browser had the file)
   T.start('download');
   const ctrl = new AbortController();
   state.download = ctrl;
@@ -480,15 +491,15 @@ function show(data) {
   if (state.source) $('share-btn').hidden = false;
   state.info = el('div', { class: 'ov-info' });
   C2.tabs.overview.render($('overview'), app, state.info);
+  fillStatus(data);
   $('viewer').hidden = false;
-  for (const id of ['export-btn', 'details-btn', 'view-toggle']) $(id).hidden = false;
+  for (const id of SHOWN_WITH_DEMO) $(id).hidden = false;
   state.rendered.clear();
   for (const id of ['tab-scoreboard', 'tab-rounds', 'tab-chat', 'tab-events']) clear($(id));
   showDetails(false);
 
   const match = new Match(data, app);
-  const replay = new Replay(match, app, { viewport: $('viewport'), controls: $('controls'), teams: $('teams'), feed: $('feed'), head: $('drawer-head') });
-  $('drawer-head').append(el('button', { class: 'ib', title: 'Hide the panel', 'aria-label': 'Hide panel', onclick: () => setDrawer(false) }, icon('panel')));
+  const replay = new Replay(match, app, { viewport: $('viewport'), controls: $('controls'), teams: $('teams'), feed: $('feed'), head: $('drawer-head'), filters: $('feed-filters'), count: $('feed-count') });
   state.replay = replay;
   scores.setReplay(replay);
   const T = track();
@@ -507,15 +518,17 @@ function threeSource() {
   try { return JSON.parse(document.querySelector('script[type=importmap]').textContent).imports.three; } catch (err) { return 'three'; }
 }
 /** the 3D view's start, in three steps that fail for different reasons: the libraries (three.js and
- *  its addon), the view's own modules, and creating the view. Only the first is a network / file
- *  matter; the others name the real error. The full error goes to the console. -> error text or null */
+ *  its addon), the view's own modules, and creating the view. A failed import is explained by
+ *  moduleCheck.js: the file of the chain that is missing / not served as JavaScript / unreachable, or
+ *  (every file downloads) the browser's own message. The full error goes to the console. -> error text or null */
 async function load3d(R) {
   if (!view3dModule) {
     try {
       await Promise.all([import('three'), import('three/addons/controls/OrbitControls.js')]);
     } catch (err) {
       console.error('three.js could not be loaded from ' + threeSource() + ':', err);
-      return 'The 3D view needs three.js, which could not be loaded from ' + threeSource() + ' (' + err.message + '). ' +
+      const why = await explainImportError(resolveSpecifier('three/addons/controls/OrbitControls.js', document.baseURI) || threeSource(), err);
+      return 'The 3D view needs three.js, which could not be loaded from ' + threeSource() + ': ' + why + ' ' +
         (/^https?:/.test(threeSource()) ? 'Check the network connection to the CDN.' : 'Check that the vendor/ folder is served with the page.');
     }
     try {
@@ -523,7 +536,9 @@ async function load3d(R) {
       view3dModule = await import('../view3d/view3d.js');
     } catch (err) {
       console.error('3D view modules:', err);
-      return 'The 3D view failed to load its code: ' + err.message;
+      const why = await explainImportError(new URL('../view3d/view3d.js', import.meta.url).href, err);
+      console.error('3D view modules - the reason: ' + why);
+      return 'The 3D view failed to load its code: ' + why;
     }
   }
   if (state.replay !== R) return null;
@@ -591,72 +606,87 @@ function showViewError(text) {
   box.hidden = false;
 }
 
-/* ---- the rail: the view options as icon buttons, each with a popover (one open at a time) ----
- * panels: {key, title, hint, icon, node} - the Layers panel of the replay (both views) and the active
- * view's own (2D: the heatmap, which brings its own button and popover: custom; 3D: Camera, Display);
- * the info popover (match facts, map details, shortcuts) at the end. */
-const rail = { open: null, pops: [] };
+/* ---- the rail and the sidebar: the view options as sections of the sidebar, the rail's icon buttons jump to them ----
+ * panels: {key, title, hint, icon, node} - the Layers panel of the replay (both views; in 2D with the view's Map group:
+ * layerExtras) and the active view's own (2D: the heatmap, whose panel heatPanel.js builds: custom, and Inspect; 3D: Camera,
+ * Display); the info section (match facts, map details, shortcuts) at the end. The Players section (the team cards,
+ * replay.js) is part of the page. A section's class pop-<key> names it (the tests). A section's folding is kept while the
+ * page is open (the Players section's is remembered: DRAWER_KEY.teams). The layout of cod4-demo's main.js. */
+const SHOWN_WITH_DEMO = ['export-btn', 'details-btn', 'view-toggle', 'sidebar-btn', 'drawer-open'];
+const rail = { info: null, folded: new Map() };   // (an option section's folding for this visit; at the start only Layers is open)
 function renderRail() {
-  const R = state.replay, box = $('rail');
-  closePop();
+  const R = state.replay, box = $('rail'), side = $('side-panels');
   clear(box);
-  for (const p of rail.pops) p.remove();
-  rail.pops = [];
-  rail.custom = null;
+  // (the sections of the view shown before go; their panels stay with their view - the 2D heatmap's is docked again when 2D shows)
+  side.replaceChildren();
+  rail.info = null;
+  addRailItem({ key: 'teams', title: 'Players', icon: 'users' }, $('sec-teams'));
   const panels = [R.layersPanel, ...((R.view && R.view.panels) || [])];
-  for (const p of panels) addRailItem(p);
+  for (const p of panels) addRailItem(p, addSection(p, p.key === 'layers' && R.view ? R.view.layerExtras : null));
+  const info = { key: 'info', title: 'Match info', hint: 'and shortcuts', icon: 'info', node: el('div', { class: 'pop-body' }), fill: fillInfo };
+  rail.info = { p: info, sec: addSection(info) };
   box.append(el('hr'));
-  addRailItem({ key: 'info', title: 'Match info', hint: 'and shortcuts', icon: 'info', node: el('div', { class: 'pop-body' }), fill: fillInfo });
+  addRailItem(info, rail.info.sec);
+  box.append(el('span', { class: 'grow' }),
+    el('button', { class: 'ib', title: 'Sidebar (S)', 'aria-label': 'Toggle the sidebar', onclick: () => setSidebar($('sidebar').hidden) }, icon('sidebar')));
+  refreshInfo();
   R.exportBtn.hidden = !(R.view && R.view.exportVideo);
 }
 
-function addRailItem(p) {
-  const box = $('rail');
-  if (p.custom) {                                      // (its own button and popover: heatPanel.js)
-    box.append(p.custom.button);
-    rail.custom = p.custom;
-    return;
+/** a panel as a section of the sidebar: a header that folds it, the panel's own controls below (extra: more of them) */
+function addSection(p, extra = null) {
+  let node = p.node;
+  if (p.custom) {                                      // (the heatmap: heatPanel.js builds a popover - docked here instead)
+    node = p.custom.panel;
+    node.classList.remove('pop', 'glass');
+    node.hidden = false;
   }
-  const pop = el('div', { class: 'pop glass pop-' + p.key, role: 'dialog', 'aria-label': p.title, hidden: true },
-    el('h4', null, p.title, p.hint ? el('span', null, p.hint) : null));
-  // the Layers popover: the active view's extra groups (2D: the map background)
-  const R = state.replay;
-  pop.append(p.node);
-  if (p.key === 'layers' && R.view && R.view.layerExtras) pop.append(R.view.layerExtras);
-  const btn = el('button', { class: 'ib', title: p.title, 'aria-label': p.title, 'aria-expanded': 'false', onclick: () => (rail.open && rail.open.btn === btn ? closePop() : openPop(btn, pop, p)) }, icon(p.icon));
-  box.append(btn);
-  $('viewport').append(pop);
-  rail.pops.push(pop);
+  const h = el('button', { class: 'sec-h', type: 'button', 'aria-expanded': 'true' }, p.title, p.hint ? el('small', null, p.hint) : null, el('span', { class: 'grow' }), icon('chev', 's'));
+  const sec = el('div', { class: 'sec side-sec pop-' + p.key, role: 'region', 'aria-label': p.title }, h, el('div', { class: 'sec-body' }, node, extra));
+  h.addEventListener('click', () => {
+    const open = sec.classList.contains('closed');
+    setSection(sec, open);
+    if (open) sec.scrollIntoView({ block: 'start' });
+  });
+  if (rail.folded.has(p.key) ? rail.folded.get(p.key) : p.key !== 'layers') setSection(sec, false, false);
+  $('side-panels').append(sec);
+  return sec;
 }
 
-function openPop(btn, pop, p) {
-  closePop();
-  if (rail.custom && rail.custom.close) rail.custom.close();
-  if (p.fill) p.fill(p.node);
-  pop.hidden = false;
-  btn.classList.add('on');
-  btn.setAttribute('aria-expanded', 'true');
-  rail.open = { btn, pop, p };
+/** a rail button: opens the sidebar and the section, and brings it into view; on an open section (sidebar shown) a
+ *  second click folds it. Its aria-expanded says whether its section is open and shown (syncRail) */
+function addRailItem(p, sec) {
+  if (!sec.id) sec.id = 'sec-' + p.key;
+  const b = el('button', { class: 'ib', title: p.title, 'aria-label': p.title, 'aria-controls': sec.id, 'aria-expanded': 'false', onclick: () => {
+    if (!$('sidebar').hidden && !sec.classList.contains('closed')) { setSection(sec, false); return; }
+    if ($('sidebar').hidden) setSidebar(true);
+    setSection(sec, true);
+    if (p.fill) p.fill(p.node);
+    sec.scrollIntoView({ block: 'start' });
+  } }, icon(p.icon));
+  b.railSec = sec;
+  $('rail').append(b);
+  syncRail();
 }
-function closePop() {
-  const o = rail.open;
-  if (!o) return;
-  o.pop.hidden = true;
-  o.btn.classList.remove('on');
-  o.btn.setAttribute('aria-expanded', 'false');
-  rail.open = null;
+/** the rail buttons' state: expanded while their section is open in a shown sidebar */
+function syncRail() {
+  const shown = !$('sidebar').hidden;
+  for (const b of $('rail').querySelectorAll('button')) if (b.railSec) b.setAttribute('aria-expanded', String(shown && !b.railSec.classList.contains('closed')));
 }
-// a click outside the open popover (and its button) or Escape closes it
-document.addEventListener('mousedown', e => { const o = rail.open; if (o && !o.pop.contains(e.target) && !o.btn.contains(e.target)) closePop(); }, true);
-// the info popover follows the map details while open (loading progress, warnings)
-InfoHint.onChange = () => { const o = rail.open; if (o && o.p.key === 'info') fillInfo(o.p.node); };
 
-/** the info popover: the match facts (overview.js), the active view's map details, the shortcuts */
+/** the info section follows the map details while it is open (loading progress, warnings) */
+function refreshInfo() {
+  const o = rail.info;
+  if (o && !o.sec.classList.contains('closed')) fillInfo(o.p.node);
+}
+InfoHint.onChange = refreshInfo;
+
+/** the info section: the match facts (overview.js), the active view's map details, the shortcuts */
 function fillInfo(node) {
   const R = state.replay, v = R && R.view;
-  const keys = [['Space', 'Play / pause'], ['← / →', '5 s back / forward'], ['V', 'Switch 2D / 3D'], ['F', 'Fullscreen (not in the free-fly camera: down there)'], ['I / O', 'Export range start / end'], ['Tab', 'Hold for the scoreboard'], ['Esc', 'Close a dialog']];
-  if (v && v.key === '2d') keys.push(['Q / E', 'Rotate the map'], ['Wheel / drag', 'Zoom / pan, double-click: reset']);
-  if (v && v.key === '3d') keys.push(['C', 'Cycle the camera'], ['X', 'X-Ray: off / player / player + name'], ['W A S D, R / F', 'Free camera: move, up / down']);
+  const keys = [['Space', 'Play / pause'], ['← / →', '5 s back / forward'], [', / .', 'One snapshot back / forward (hold: repeat)'], ['Shift + , / .', '0.5 s back / forward'], ['Shift + ← / →', 'Previous / next round'], ['− / +', 'Slower / faster'], ['M', 'Mute (3D)'], ['C', 'Camera: POV / Follow / Free'], ['T', 'Chat: off / CoD2 original / custom'], ['G', 'Damage list (zPAM demos) on / off'], ['H', 'HUD on / off (the game HUD, the kill feed, the names)'], ['V', 'Switch 2D / 3D'], ['S / K', 'Sidebar / kill feed'], ['F', 'Fullscreen (not in the free-fly camera: down there)'], ['I / O', 'Export range start / end'], ['Tab', 'Hold for the scoreboard'], ['Esc', 'Close a dialog']];
+  if (v && v.key === '2d') keys.push(['Q / E', 'Rotate the map'], ['Wheel / drag', 'Zoom / pan (the free camera), double-click: reset'], ['L', 'Inspect: the tilted map on / off']);
+  if (v && v.key === '3d') keys.push(['X', 'X-Ray: off / player / player + name'], ['W A S D, R / F', 'Free camera: move, up / down (Shift: fast)']);
   const text = v && v.info ? v.info.text : '';
   const L = state.track && state.track.finished && state.track.total != null ? state.track : null;
   node.replaceChildren(state.info,
@@ -666,17 +696,70 @@ function fillInfo(node) {
       el('dl', { class: 'keys' }, keys.map(([k, what]) => [el('dt', null, el('kbd', null, k)), el('dd', null, what)]))));
 }
 
-/* ---- the drawer (teams, kill feed): hidden / shown, its sections folded; remembered ---- */
-function setDrawer(open) {
-  $('viewport').classList.toggle('drawer-off', !open);
-  $('drawer').hidden = !open;
-  $('drawer-open').hidden = open;
-  try { localStorage.setItem(DRAWER_KEY, open ? 'open' : 'closed'); } catch (err) { /* not stored */ }
+/** the status line under the player bar: what the demo is, in numbers */
+function fillStatus(d) {
+  const m = d.meta, played = d.rounds.filter(r => r.kind === 'round').length, kills = d.kills.length;
+  const hs = kills ? Math.round(100 * d.kills.filter(k => k.headshot).length / kills) + ' %' : '-';
+  // (the players of the two teams; without teams - free-for-all - every player with positions)
+  const inTeams = d.players.filter(p => p.team === 'A' || p.team === 'B').length;
+  const players = inTeams || d.players.filter(p => d.positions && d.positions[p.client]).length;
+  const L = state.track && state.track.finished && state.track.total != null ? state.track : null;
+  const item = (v, label) => el('span', null, el('b', null, String(v)), ' ' + label);
+  $('status').replaceChildren(
+    el('span', { class: 'ok' }, '● parsed'),
+    item(played, played === 1 ? 'round' : 'rounds'), item(kills, kills === 1 ? 'kill' : 'kills'), el('span', null, 'HS ', el('b', null, hs)), item(players, 'players'),
+    el('span', { class: 'grow' }),
+    el('span', null, (m.mapDisplay || m.map || '?') + ' · ' + (m.gametypeDisplay || m.gametype || '?')),
+    m.protocolLabel ? el('span', null, m.protocolLabel) : '',
+    L ? el('span', null, 'loaded in ' + (L.total < 1000 ? Math.round(L.total) + ' ms' : (L.total / 1000).toFixed(1) + ' s')) : '');
 }
-function setSection(sec, open) {
+
+/* ---- the sidebar and the kill feed column: shown / hidden, remembered; the sections folded ---- */
+const storeKey = (key, v) => { try { localStorage.setItem(key, v); } catch (err) { /* not stored */ } };
+const storedKey = key => { try { return localStorage.getItem(key); } catch (err) { return null; } };
+/* A narrow window (css: under 1100 px the sidebar and the kill feed open over the view, not beside it): both start closed
+ * there, one at a time opens (its button, S / K, a rail button) and a tap on the view closes it. Their remembered states
+ * are the wide window's - a narrow window neither reads nor changes them; back to a wide window they are as remembered. */
+const NARROW = window.matchMedia ? window.matchMedia('(max-width: 1099px)') : null;
+const narrow = () => !!(NARROW && NARROW.matches);
+/** store: remember the choice (the default on a wide window) */
+function setDrawer(open, store = !narrow()) {
+  if (open && narrow() && !$('sidebar').hidden) setSidebar(false);
+  $('viewer').classList.toggle('kf-off', !open);
+  $('drawer').hidden = !open;
+  $('drawer-open').classList.toggle('on', open);
+  $('drawer-open').setAttribute('aria-pressed', String(open));
+  if (store) storeKey(DRAWER_KEY, open ? 'open' : 'closed');
+  // (the feed's weapon column is measured when the column first shows - it may have been closed since the demo opened)
+  if (open && state.replay) state.replay.fitFeedColumns();
+}
+function setSidebar(open, store = !narrow()) {
+  if (open && narrow() && !$('drawer').hidden) setDrawer(false);
+  $('viewer').classList.toggle('sb-off', !open);
+  $('sidebar').hidden = !open;
+  $('sidebar-btn').classList.toggle('on', open);
+  $('sidebar-btn').setAttribute('aria-pressed', String(open));
+  syncRail();
+  if (store) storeKey(SIDEBAR_KEY, open ? 'open' : 'closed');
+}
+/** the panels for the window's width now: closed on a narrow window, as remembered on a wide one */
+function panelsForWidth() {
+  if (narrow()) { setSidebar(false, false); setDrawer(false, false); }
+  else { setSidebar(storedKey(SIDEBAR_KEY) !== 'closed', false); setDrawer(storedKey(DRAWER_KEY) !== 'closed', false); }
+}
+/** store: by the viewer (a click); the Players section's state is remembered, the others' for this visit. The option
+ *  sections are an accordion: one open at a time (the Players section, the live team list, is not one of them) */
+function setSection(sec, open, store = true) {
+  if (open && sec.id !== 'sec-teams') for (const o of $('side-panels').children) if (o !== sec && !o.classList.contains('closed')) setSection(o, false, store);
   sec.classList.toggle('closed', !open);
   sec.querySelector('.sec-h').setAttribute('aria-expanded', String(open));
-  try { localStorage.setItem(DRAWER_KEY + '.' + sec.id.replace('sec-', ''), open ? 'open' : 'closed'); } catch (err) { /* not stored */ }
+  syncRail();
+  if (sec.id === 'sec-teams') { if (store) storeKey(DRAWER_KEY + '.teams', open ? 'open' : 'closed'); }
+  else {
+    const key = [...sec.classList].find(c => c.startsWith('pop-'));
+    if (key && store) rail.folded.set(key.slice(4), !open);
+    if (open && rail.info && sec === rail.info.sec) fillInfo(rail.info.p.node);
+  }
 }
 
 /* ---- match details overlay (scoreboard, rounds, chat, events) ---- */
@@ -701,7 +784,8 @@ function showTab(key) {
 function exportJson() {
   const d = state.data;
   if (!d) return;
-  const out = Object.assign({}, d, { positions: '(omitted)' });
+  // (the positions and the snapshot times - a typed array would be written as an object of every index - left out)
+  const out = Object.assign({}, d, { positions: '(omitted)', snapTimes: '(omitted)' });
   app.download(app.fileBase + '.json', JSON.stringify(out, null, 1));
 }
 
@@ -714,15 +798,20 @@ function init() {
   $('drop-icon').append(icon('upload'));
   $('details-close').append(icon('x'));
   $('drawer-open').append(icon('panel'));
-  $('drawer-open').addEventListener('click', () => setDrawer(true));
+  $('sidebar-btn').append(icon('sidebar'));
   setupFullscreen();
-  const stored = key => { try { return localStorage.getItem(key); } catch (err) { return null; } };
-  setDrawer(stored(DRAWER_KEY) !== 'closed');
-  for (const sec of document.querySelectorAll('.drawer .sec')) {
-    sec.querySelector('.sec-h').append(icon('chev', 's'));
-    sec.querySelector('.sec-h').addEventListener('click', () => setSection(sec, sec.classList.contains('closed')));
-    if (stored(DRAWER_KEY + '.' + sec.id.replace('sec-', '')) === 'closed') setSection(sec, false);
-  }
+  $('drawer-open').addEventListener('click', () => setDrawer($('drawer').hidden));
+  $('sidebar-btn').addEventListener('click', () => setSidebar($('sidebar').hidden));
+  // the kill feed column's own close button
+  document.querySelector('#drawer .feed-head').append(el('button', { class: 'ib', type: 'button', title: 'Hide the kill feed (K)', 'aria-label': 'Hide the kill feed', onclick: () => setDrawer(false) }, icon('x', 's')));
+  panelsForWidth();
+  if (NARROW) NARROW.addEventListener('change', panelsForWidth);
+  // (a narrow window: a tap on the view closes the panel open over it)
+  $('viewport').addEventListener('pointerdown', () => { if (narrow()) { if (!$('sidebar').hidden) setSidebar(false); if (!$('drawer').hidden) setDrawer(false); } });
+  const teams = $('sec-teams');
+  teams.querySelector('.sec-h').append(icon('chev', 's'));
+  teams.querySelector('.sec-h').addEventListener('click', () => setSection(teams, teams.classList.contains('closed')));
+  if (storedKey(DRAWER_KEY + '.teams') === 'closed') setSection(teams, false, false);
   // (the interaction that loads a demo starts the audio: the sounds then play without another click)
   const onFiles = files => { if (files && files[0]) { primeAudio(); load(files[0]); } };
   for (const id of ['file-input', 'file-input-2']) {
@@ -753,9 +842,11 @@ function init() {
     e.preventDefault();
     scores.show();
   });
-  window.addEventListener('keyup', e => { if (e.code === 'Tab' && scores.shown) { e.preventDefault(); scores.hide(); } });
-  window.addEventListener('blur', () => scores.hide());
-  document.addEventListener('visibilitychange', () => { if (document.hidden) scores.hide(); });
+  // the frame stepping held down (frameStep.js): it ends with its key, the window's focus, the page hidden
+  const stepper = new FrameStepper(() => state.replay, () => fsFlash());
+  window.addEventListener('keyup', e => { if (e.code === 'Tab' && scores.shown) { e.preventDefault(); scores.hide(); } stepper.stop(e.code); });
+  window.addEventListener('blur', () => { scores.hide(); stepper.stop(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { scores.hide(); stepper.stop(); } });
   window.addEventListener('keydown', e => {
     const R = state.replay;
     if (!R) return;
@@ -764,20 +855,36 @@ function init() {
     // (a link's "Click to start" takes Space / Enter while it shows)
     const ls = document.querySelector('.link-start');
     if (ls && (e.code === 'Space' || e.code === 'Enter') && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); ls.click(); return; }
-    if (e.code === 'Escape' && rail.open) { closePop(); return; }
     if (e.code === 'Escape' && !$('details').hidden) { showDetails(false); return; }
     if (!$('details').hidden || e.ctrlKey || e.metaKey || e.altKey) return;
     if (R.view && R.view.capturesKeys && R.view.capturesKeys(e)) return;
+    // Space on a focused button / link / row presses that control, it does not also play
+    const ae = document.activeElement;
+    if (e.code === 'Space' && ae && (tag === 'BUTTON' || tag === 'A' || ae.getAttribute('role') === 'button')) return;
     if (e.code === 'Space') { e.preventDefault(); R.pb.toggle(); }
+    else if ((e.code === 'ArrowLeft' || e.code === 'ArrowRight') && e.shiftKey) { e.preventDefault(); R.stepRound(e.code === 'ArrowLeft' ? -1 : 1); fsFlash(); }
     else if (e.code === 'ArrowLeft') { e.preventDefault(); R.pb.seek(R.pb.t - C2.mapConfig.SEEK_STEP_MS, -1); fsFlash(); }
     else if (e.code === 'ArrowRight') { e.preventDefault(); R.pb.seek(R.pb.t + C2.mapConfig.SEEK_STEP_MS, 1); fsFlash(); }
     else if (e.code === 'KeyV') { e.preventDefault(); setView(state.view === '2d' ? '3d' : '2d', true); }
+    // (S in the free camera flies back: the view takes it above)
+    else if (e.code === 'KeyS' && !e.shiftKey) { e.preventDefault(); setSidebar($('sidebar').hidden); }
+    else if (e.code === 'KeyK' && !e.shiftKey) { e.preventDefault(); setDrawer($('drawer').hidden); }
+    else if (e.code === 'KeyM' && !e.shiftKey) { e.preventDefault(); R.toggleMute(); }
+    else if (e.code === 'KeyH' && !e.shiftKey) { e.preventDefault(); R.setHudHidden(!R.hudHidden); fsFlash(); }
+    else if (e.code === 'KeyC' && !e.shiftKey) { e.preventDefault(); R.cycleCam(); fsFlash(); }
+    else if (e.code === 'KeyT' && !e.shiftKey) { e.preventDefault(); R.cycleChat(); fsFlash(); }
+    else if (e.code === 'KeyG' && !e.shiftKey) { e.preventDefault(); R.setDamage(!R.damageOn); fsFlash(); }
+    // , / . : a snapshot back / forward, with Shift STEP_BIG_MS (by the key's place: , and . sit there on the usual layouts, and
+    // Shift changes their character); held: repeated by the stepper, not by the browser's key repeat
+    else if (e.code === 'Comma' || e.code === 'Period') { e.preventDefault(); if (!e.repeat) stepper.start(e.code, e.code === 'Comma' ? -1 : 1, e.shiftKey); }
+    // (− / +: by the character, the keyboard layouts put + on different keys)
+    else if (e.key === '-' || e.key === '+' || e.key === '=') { e.preventDefault(); R.stepSpeed(e.key === '-' ? -1 : 1); fsFlash(); }
     else if (e.code === 'KeyI') { e.preventDefault(); R.setMark('a'); }
     else if (e.code === 'KeyO') { e.preventDefault(); R.setMark('b'); }
     // (in the free-fly camera F is "down": the view takes it above)
     else if (e.code === 'KeyF' && !e.shiftKey) { e.preventDefault(); toggleFullscreen(); }
   });
-  // a demo from another site: ?demoUrl=<https URL> (or #demoUrl=...) - openLink, urlDemo.js
+  // a demo from another site: ?demoUrl=<https URL> (or #demoUrl=..., or cod4-demo's ?d=) - openLink, urlDemo.js
   $('share-btn').append(icon('link'));
   $('share-btn').addEventListener('click', copyLink);
   $('progress-cancel').addEventListener('click', () => { if (state.download) state.download.abort(); });
@@ -811,12 +918,13 @@ function init() {
   // the app is up: the loading indicator records the time and fades out (index.html)
   if (boot) boot.done();
 }
-/* Fullscreen: the stage (the view with its HUD) as the browser's fullscreen element - the top bar, score pill, rail,
- * panel and map tools hidden (css .stage.fs). The player bar is hidden too, over the view when it shows (the view and
- * the HUD do not move): it slides in while the mouse is at the bottom of the screen, on a touch and on a seek by the
- * keys, and out FS_HIDE_MS after that - not while the mouse is at the bottom or on it, the playhead is dragged or a
- * dropdown is open. The cursor and the exit button go after FS_IDLE_MS without a move, unless on the bar. The
- * browser's own exit (Esc) restores the layout through fullscreenchange, like the button and F. */
+/* Fullscreen: the viewer (the view with its HUD, the player bar, the kill feed) as the browser's fullscreen element - the
+ * rail, the sidebar and the status line hidden (css .viewer.fs), the view fills the screen. The player bar is over the view
+ * when it shows (the view and the HUD do not move): it slides in while the mouse is at the bottom of the screen, on a touch
+ * and on a seek by the keys, and out FS_HIDE_MS after that - not while the mouse is at the bottom or on it, the playhead is
+ * dragged or a dropdown is open. The kill feed (if shown) stays over the view's right side while the mouse moves; it, the
+ * cursor and the exit button go after FS_IDLE_MS without a move, unless the mouse is on the bar or the feed. The browser's
+ * own exit (Esc) restores the layout through fullscreenchange, like the button and F. */
 const FS_HIDE_MS = 2000, FS_IDLE_MS = 2000;
 const FS_ZONE_PX = 24;                // the bottom area: the bar's place and this much above it
 let fsFlash = () => {};               // shows the player bar for FS_HIDE_MS (setupFullscreen)
@@ -826,64 +934,71 @@ function viewerHasFocus() {
   if (!state.replay || $('viewer').hidden || !$('details').hidden || document.querySelector('.export-dlg')) return false;
   const a = document.activeElement;
   if (!a || a === document.body || a === document.documentElement) return true;
-  return !a.closest('input, select, textarea, [contenteditable], [role=dialog], .pop, dialog');
+  return !a.closest('input, select, textarea, [contenteditable], [role=dialog], dialog');
 }
 const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement || null;
 function toggleFullscreen() {
-  const st = $('viewport');
-  if (!st || $('viewer').hidden) return;
-  const fn = fsElement() ? (document.exitFullscreen || document.webkitExitFullscreen) : (st.requestFullscreen || st.webkitRequestFullscreen);
+  const vw = $('viewer');
+  if (!vw || vw.hidden) return;
+  const fn = fsElement() ? (document.exitFullscreen || document.webkitExitFullscreen) : (vw.requestFullscreen || vw.webkitRequestFullscreen);
   if (!fn) return;
-  const p = fn.call(fsElement() ? document : st);
+  const p = fn.call(fsElement() ? document : vw);
   if (p && p.catch) p.catch(err => console.warn('fullscreen refused:', err.message));
 }
 function setupFullscreen() {
-  const btn = $('fs-btn'), st = $('viewport'), bar = $('controls');
+  const btn = $('fs-btn'), vw = $('viewer'), bar = $('controls'), feed = $('drawer');
   const supported = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
   btn.hidden = !supported;
   if (!supported) return;
   btn.append(icon('expand'));
   btn.addEventListener('click', () => { toggleFullscreen(); btn.blur(); });
-  let hideTimer = 0, idleTimer = 0, inZone = false, overBar = false, pressed = false, listOpen = false, lastX = -1, lastY = -1;
-  const isFs = () => st.classList.contains('fs');
-  const held = () => inZone || overBar || pressed || listOpen;
+  // (the bar's own height for the kill feed and the hints over the view in fullscreen: it wraps on a narrow screen)
+  if (window.ResizeObserver) new ResizeObserver(() => vw.style.setProperty('--bar-real', bar.offsetHeight + 'px')).observe(bar);
+  let hideTimer = 0, idleTimer = 0, inZone = false, overBar = false, overFeed = false, pressed = false, listOpen = false, lastX = -1, lastY = -1;
+  const isFs = () => vw.classList.contains('fs');
+  // (a menu of the bar open - the speed menu, aria-expanded on its button - holds it too: it closes with the bar)
+  const menuOpen = () => !!bar.querySelector('[aria-expanded="true"]');
+  const held = () => inZone || overBar || pressed || listOpen || menuOpen();
   // (the bar's controls keep the keyboard no longer than the bar shows: a dropdown with the focus takes the shortcuts)
   const hide = () => {
     hideTimer = 0;
-    st.classList.remove('fs-ui');
+    vw.classList.remove('fs-ui');
     if (bar.contains(document.activeElement)) document.activeElement.blur();
   };
   const update = () => {
     if (!isFs()) return;
-    if (held()) { st.classList.add('fs-ui'); clearTimeout(hideTimer); hideTimer = 0; }
-    else if (st.classList.contains('fs-ui') && !hideTimer) hideTimer = setTimeout(hide, FS_HIDE_MS);
+    if (held()) { vw.classList.add('fs-ui'); clearTimeout(hideTimer); hideTimer = 0; }
+    else if (vw.classList.contains('fs-ui') && !hideTimer) hideTimer = setTimeout(hide, FS_HIDE_MS);
   };
   const awake = () => {
-    st.classList.remove('fs-idle');
+    vw.classList.remove('fs-idle');
     clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => { if (!overBar && !pressed && !listOpen) st.classList.add('fs-idle'); }, FS_IDLE_MS);
+    idleTimer = setTimeout(() => { if (!overBar && !overFeed && !pressed && !listOpen && !menuOpen()) vw.classList.add('fs-idle'); }, FS_IDLE_MS);
   };
   fsFlash = () => {
     if (!isFs()) return;
-    st.classList.add('fs-ui');
+    vw.classList.add('fs-ui');
     clearTimeout(hideTimer); hideTimer = 0;
     update();
   };
-  st.addEventListener('pointermove', e => {
+  // (the bar's and the feed's places from their layout boxes: the bar slides in under a resting mouse, a drag captures the
+  // pointer - by the place, not the event's target)
+  const inside = (e, n) => !n.hidden && e.clientY >= n.offsetTop && e.clientY < n.offsetTop + n.offsetHeight && e.clientX >= n.offsetLeft && e.clientX < n.offsetLeft + n.offsetWidth;
+  vw.addEventListener('pointermove', e => {
     // (not a move: a browser's event after the layout changed under the resting mouse)
     if (!isFs() || (e.clientX === lastX && e.clientY === lastY)) return;
     lastX = e.clientX; lastY = e.clientY;
     awake();
     if (e.pointerType === 'touch') return;
-    // (by the place, not the event's target: the bar slides in under a resting mouse, and a drag captures the pointer)
-    overBar = e.clientY >= bar.offsetTop && e.clientX >= bar.offsetLeft && e.clientX < bar.offsetLeft + bar.offsetWidth;
+    overBar = inside(e, bar);
+    overFeed = inside(e, feed);
     inZone = e.clientY >= bar.offsetTop - FS_ZONE_PX;
     // (a page event: the dropdown's list, which takes the mouse while open, is closed)
     if (listOpen && !e.target.closest('select')) listOpen = false;
     update();
   });
-  st.addEventListener('pointerleave', () => { inZone = overBar = false; update(); });
-  st.addEventListener('pointerdown', e => {
+  vw.addEventListener('pointerleave', () => { inZone = overBar = overFeed = false; update(); });
+  vw.addEventListener('pointerdown', e => {
     if (!isFs()) return;
     awake();
     if (e.target.closest('#controls')) {
@@ -899,18 +1014,19 @@ function setupFullscreen() {
   window.addEventListener('blur', released);
   bar.addEventListener('change', e => { if (isFs() && e.target.tagName === 'SELECT') { listOpen = false; e.target.blur(); update(); } });
   bar.addEventListener('focusout', () => { listOpen = false; update(); });
+  // (a menu closed - chosen, Esc or a click elsewhere: the bar's usual time from then)
+  new MutationObserver(update).observe(bar, { subtree: true, attributes: true, attributeFilter: ['aria-expanded'] });
   const sync = () => {
-    const on = fsElement() === st;
-    st.classList.toggle('fs', on);
-    st.classList.remove('fs-ui', 'fs-idle');
+    const on = fsElement() === vw;
+    vw.classList.toggle('fs', on);
+    vw.classList.remove('fs-ui', 'fs-idle');
     clearTimeout(hideTimer); clearTimeout(idleTimer); hideTimer = 0;
-    inZone = overBar = pressed = listOpen = false; lastX = lastY = -1;
-    if (on) awake();
+    inZone = overBar = overFeed = pressed = listOpen = false; lastX = lastY = -1;
+    if (on) { awake(); showDetails(false); }
     btn.replaceChildren(icon(on ? 'shrink' : 'expand'));
     btn.title = on ? 'Exit fullscreen (F / Esc)' : 'Fullscreen (F)';
     btn.setAttribute('aria-label', on ? 'Exit fullscreen' : 'Fullscreen');
     btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    if (on) closePop();
   };
   document.addEventListener('fullscreenchange', sync);
   document.addEventListener('webkitfullscreenchange', sync);

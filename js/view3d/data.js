@@ -15,12 +15,14 @@
 const BASE = 'maps3d/';
 let manifest = null, manifestLoading = null;
 
+import { fetchRetry } from '../app/retry.js';
+
 export class DataError extends Error {}
 
 /** maps3d/manifest.json, once (revalidated: no-cache) -> manifest or null */
 export function loadDataManifest() {
   if (!manifestLoading) {
-    manifestLoading = fetch(BASE + 'manifest.json', { cache: 'no-cache' })
+    manifestLoading = fetchRetry(BASE + 'manifest.json', { cache: 'no-cache' })
       .then(r => (r.ok ? r.json() : null)).then(m => (manifest = m && m.files ? m : null))
       .catch(() => null);
   }
@@ -101,7 +103,10 @@ export async function fetchData(url, opts) {
   const u = dataUrl(url), held = !opts && ahead.get(u);
   if (held) ahead.delete(u);
   // (a download the browser cancelled - the page left mid-load: AbortError - goes on as it is, not logged)
-  try { r = await (held || fetch(u, opts)); } catch (err) { if (err && err.name === 'AbortError') throw err; return fail(url, null, null, name(url) + ': ' + err.message); }
+  // (a request the browser cancelled now and then, a local server's dropped one: tried again - retry.js; an abort is not)
+  // (a file fetched ahead whose request failed: asked for again here, with the retries)
+  const again = () => fetchRetry(u, opts, { delays: [300, 900, 2000], quiet: true });
+  try { r = await (held ? held.catch(err => (err && err.name === 'AbortError' ? Promise.reject(err) : again())) : again()); } catch (err) { if (err && err.name === 'AbortError') throw err; return fail(url, null, null, name(url) + ': ' + err.message); }
   if (!r.ok) return fail(url, r, null, name(url) + ': HTTP ' + r.status + (r.status === 404 ? ' (not found - not deployed?)' : ''));
   return r;
 }

@@ -20,11 +20,14 @@ export class LinkError extends Error {
   constructor(kind, title, message) { super(message); this.kind = kind; this.title = title; }
 }
 
-/** the link's parameters: the query string, then the hash (#demoUrl=...&t=...) for what the query does not have */
+/** the link's parameters: the query string, then the hash (#demoUrl=...&t=...) for what the query does not have.
+ *  cod4-demo's short form ?d=<URL>&t=<seconds> is read too: d stands for demoUrl when the link has no demoUrl
+ *  (the same checks - https only; the share link keeps writing demoUrl) */
 export function linkParams(loc = location) {
   const q = new URLSearchParams(loc.search);
   const h = new URLSearchParams((loc.hash || '').replace(/^#/, ''));
   for (const [k, v] of h) if (!q.has(k)) q.set(k, v);
+  if (!q.has('demoUrl') && q.has('d')) q.set('demoUrl', q.get('d'));
   return q;
 }
 

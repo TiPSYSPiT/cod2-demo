@@ -328,5 +328,6 @@ C2.define('events', function (C2) {
     return out;
   }
 
-  C2.events = { EVENT_TYPES, nameResolver, bombEvents, bombTrack, buildEvents, buildChat, buildConsole, roundAt };
+  // (QUICK: the quick messages' English texts - also the CoD2-original chat's, whose HUD strings do not hold them)
+  C2.events = { EVENT_TYPES, nameResolver, bombEvents, bombTrack, buildEvents, buildChat, buildConsole, roundAt, QUICK };
 });

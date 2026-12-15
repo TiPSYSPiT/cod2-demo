@@ -7,6 +7,7 @@
  * exportVideo3d.js) - not by a script tag, so a view module never depends on the page's script list
  * (a page cached from before a new script tag would lack it). It needs the classic scripts C2.ui,
  * C2.weapons and C2.mapConfig, which the page loads before any module. */
+import { loadImage } from '../../app/retry.js';
 (function (C2) {
   'use strict';
   if (C2.killfeed) return;                     // (a page that also loads it as a classic script)
@@ -68,12 +69,9 @@
    *  is left out: that entry is drawn as text) */
   function images() {
     if (!loading) {
-      loading = Promise.all(Object.keys(C2.weapons.ICONS).map(file => new Promise(res => {
-        const img = new Image();
-        img.onload = () => res([file, img]);
-        img.onerror = () => { console.warn('kill feed icon not loaded:', file); res(null); };
-        img.src = C2.weapons.ICON_DIR + file;
-      }))).then(list => new Map(list.filter(Boolean)));
+      // (a failed load tried again, then left out - retry.js: it names the file in the console)
+      loading = Promise.all(Object.keys(C2.weapons.ICONS).map(file => loadImage(C2.weapons.ICON_DIR + file).then(img => [file, img], () => null)))
+        .then(list => new Map(list.filter(Boolean)));
     }
     return loading;
   }

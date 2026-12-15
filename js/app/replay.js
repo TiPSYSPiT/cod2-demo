@@ -3,24 +3,44 @@
  * options. It owns the controls bar, the timeline, the team panel and the kill & bomb feed,
  * and draws the active view (2D or 3D) on every frame. Switching views keeps all of it. */
 import { upperBound } from './match.js';
+import { DEFAULTS, CAMERA_KEY, CAMERA_MODES, CHAT_MODES } from './defaults.js';
 
 const C2 = window.C2;
-const { el, clear, fmtTime, icon } = C2.ui;
+const { el, clear, fmtTime, icon, jumpText } = C2.ui;
 const CFG = C2.mapConfig;
 const PF = C2.collect.PF;
 const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+// the compact player bar (styles.css: 1100 - 1679 px)
+const COMPACT = window.matchMedia('(min-width: 1100px) and (max-width: 1679px)');
+// the 3D view's X-Ray modes in the order the XRay button (and X) cycles them, and the button's labels (view3d.js XRAY_MODES)
+const XRAY_CYCLE = ['off', 'player', 'names'];
+const XRAY_LABEL = { off: 'XRay', player: 'XRay 1', names: 'XRay 2' };
+/* the chat (chatOverlay.js with gameChat.js) and the damage list (damageTicker.js): not part of the page's start - the chat's
+ * modules load when a demo with chat opens (it is on by default; its CoD2 look waits for the HUD's fonts anyway) or at T,
+ * the damage list's at its first G; a failed load is tried again at the next use */
+const lazy = loader => { let p = null; return () => p || (p = loader().catch(err => { p = null; throw err; })); };
+const loadChat = lazy(() => import('./chatOverlay.js'));
+const loadDamage = lazy(() => import('./damageTicker.js'));
+/** the demo's chat messages (as chatOverlay.js counts them) / zPAM's damage log of the recording player (damageTicker.js
+ *  hasHits) - without their modules */
+const hasChat = d => (d.chat || []).some(c => c && c.text != null && Number.isFinite(c.t));
+const hasDamageLog = d => d.meta.povClient != null && (d.zpamHits || []).some(h => Number.isFinite(h.t));
 
 /** the layers remembered for the session (cod2demo.layer.<key>) and their defaults: zPAM's damage log and the map's
  *  intermission camera / hurt triggers are analysis layers (off) */
 const SESSION_LAYERS = { hits: false, mapCams: false, hurt: false };
 
 export class Replay {
-  /** dom: {viewport, controls, teams, feed, head (the drawer's header: round and status)} */
+  /** dom: {viewport, controls, teams, feed, head (the Players section's header: round and status), filters (the kill feed's filters
+   *  and column heads), count (the kill feed's count)} */
   constructor(match, app, dom) {
     this.match = match;
     this.d = match.d;
     this.app = app;
-    this.frames = 0;              // the frames the active view drew (the FPS counter, main.js / fps.js)
+    // the frames the active view drew (the FPS counter, fps.js): countFrame / readFrames
+    this.frames = 0;
+    this.frameMax = 0;
+    this.lastFrame = null;
     this.dom = dom;
     this.views = {};
     this.view = null;
@@ -39,16 +59,47 @@ export class Replay {
     }
     this.scope = -1;
     this.base = 0;
+    // the bar's HUD toggle (H) for this visit: kept over a 2D / 3D switch, a round and another demo (app.session), on again after
+    // a reload. It hides the view's HUD, the viewer's kill feed and the players' names - a clean view over the Display and
+    // Layers switches (the 13 HUD parts among them), which keep their values
+    this.session = app.session || (app.session = {});
+    this.hudHidden = !!this.session.hudHidden;
+    // the camera (the Cam button, C): 'fp' (POV) / 'follow' / 'free' - both views (3D: cameras.js; 2D: view2d.js centres the map);
+    // the viewer's choice is remembered (defaults.js CAMERA_KEY), else POV - a demo without a POV (no player state) starts free
+    this.camMode = this.startCam();
+    this.chatMode = 'off';           // Chat (T): 'off' / 'original' (CoD2's look - the default) / 'custom' (chatOverlay.js)
     this.listeners = new Set();
     this.pb = new C2.Playback(t => this.frame(t));
     this.pb.active = true;
     this.buildControls();
     this.buildTeamPanel();
+    // the chat over the view (the HUD's fonts: the Tab scoreboard's Hud, app.hud), kept for the visit as the other toggles;
+    // its module once it is wanted (ensureChat)
+    this.chat = null;
+    this.hasChat = hasChat(d);
+    this.setChat(CHAT_MODES.includes(this.session.chat) ? this.session.chat : 'original', false);
+    // Damage (G): zPAM's damage log of the recording player listed at the view's right (damageTicker.js); a demo without the log
+    // (stock CoD2: no per-hit damage) - off, the button disabled. Kept for the visit; its module at the first G (ensureTicker)
+    this.ticker = null;
+    this.hasHits = hasDamageLog(d);
+    this.setDamage(this.session.damage === true, false);
     this.setScope(-1);
   }
 
   /* ---------- views ---------- */
-  addView(view) { this.views[view.key] = view; }
+  addView(view) {
+    this.views[view.key] = view;
+    // (the bar's sound controls follow the 3D view's Display controls - also while the playback stands - and come on when its
+    // sounds have loaded)
+    if (view.soundVol && view.soundBtn) {
+      const sync = () => this.syncSound();
+      view.soundVol.addEventListener('input', sync);
+      view.soundBtn.addEventListener('change', sync);
+      if (view.xraySel) view.xraySel.addEventListener('change', () => this.syncToggles());
+      const wait = setInterval(() => { sync(); if (view.sound || this.views[view.key] !== view) clearInterval(wait); }, 400);
+      this.soundWaits = (this.soundWaits || []).concat(wait);
+    }
+  }
   setView(key) {
     const v = this.views[key];
     if (!v || v === this.view) return;
@@ -87,8 +138,6 @@ export class Replay {
 
   /** seek to t (ms); clamped to the replay range (the current round or the whole match) */
   seek(t, dir) { this.pb.seek(t, dir); }
-  /** the playback speed (one of CFG.SPEEDS), as the bar's dropdown sets it (a link's speed=) */
-  setSpeed(s) { this.pb.speed = s; this.speedSel.value = String(s); }
   gotoEvent(t, roundIndex) {
     const d = this.d;
     const ri = roundIndex != null && roundIndex >= 0 ? roundIndex : C2.events.roundAt(d.rounds, t);
@@ -97,49 +146,90 @@ export class Replay {
     this.pb.invalidate();
   }
 
-  /* ---------- controls + timeline ---------- */
+  /* ---------- controls + timeline: the player bar of cod4-demo (the timeline over the whole width, the controls in a row below) ---------- */
   buildControls() {
     const d = this.d, M = this.match;
-    const scopeSel = el('select', { class: 'scope', title: 'Replay range', onchange: e => this.setScope(Number(e.target.value)) }, el('option', { value: '-1' }, 'Whole match'));
+    const scopeSel = el('select', { class: 'scope', title: 'Replay range', 'aria-label': 'Replay range', onchange: e => this.setScope(Number(e.target.value)) }, el('option', { value: '-1' }, 'Whole match'));
     d.rounds.forEach((r, i) => scopeSel.append(el('option', { value: String(i) },
       (r.kind === 'aftermatch' ? 'Aftermatch'
         : r.kind === 'interrupted' ? 'Round ' + r.label.replace('*', '') + ' (interrupted by a timeout)' : 'Round ' + r.label) + '  (' + fmtTime(M.live[i]) + ')')));
     this.scopeSel = scopeSel;
-    const playBtn = el('button', { class: 'big', title: 'Play / pause (Space)', 'aria-label': 'Play / pause', onclick: () => this.pb.toggle() }, icon('play'));
-    this.playBtn = playBtn;
-    const speedSel = el('select', { title: 'Playback speed', 'aria-label': 'Playback speed', onchange: e => { this.pb.speed = Number(e.target.value); } },
-      CFG.SPEEDS.map(s => el('option', { value: String(s), selected: s === 1 ? 'selected' : null }, s + '×')));
-    this.speedSel = speedSel;
     // a pick from the list with the mouse hands the keys back to the replay (Space, arrows - main.js skips a
     // focused select); a select stepped through with the keyboard keeps the focus
-    for (const sel of [scopeSel, speedSel]) {
-      let pointer = false;
-      sel.addEventListener('pointerdown', () => { pointer = true; });
-      sel.addEventListener('keydown', () => { pointer = false; });
-      sel.addEventListener('change', () => { if (pointer) { pointer = false; sel.blur(); } });
-    }
+    let pointer = false;
+    scopeSel.addEventListener('pointerdown', () => { pointer = true; });
+    scopeSel.addEventListener('keydown', () => { pointer = false; });
+    scopeSel.addEventListener('change', () => { if (pointer) { pointer = false; scopeSel.blur(); } });
+    const playBtn = el('button', { class: 'big', title: 'Play / pause (Space)', 'aria-label': 'Play / pause', onclick: () => this.pb.toggle() }, icon('play'));
+    this.playBtn = playBtn;
+    // the speed: a button with the speed now and a menu of all (keys − / +); its state follows pb.speed (updateBar)
+    this.speedBtns = CFG.SPEEDS.map(sp => el('button', { type: 'button', role: 'menuitemradio', 'data-speed': String(sp), 'aria-checked': 'false',
+      onclick: () => { this.setSpeed(sp); this.speedMenu(false); } }, sp + '×'));
+    this.speedVal = el('span', { class: 'speed-val' }, '1×');
+    this.speedBtn = el('button', { type: 'button', class: 'pill speed-btn', title: 'Playback speed (− / +)', 'aria-label': 'Playback speed', 'aria-haspopup': 'menu', 'aria-expanded': 'false',
+      onclick: () => this.speedMenu() }, this.speedVal, icon('chev', 's'));
+    this.speedPop = el('div', { class: 'speed-menu', role: 'menu', 'aria-label': 'Playback speed' }, this.speedBtns);
+    this.speedPop.hidden = true;
+    this.shownSpeed = null;
+    // Cam (C): POV (lit) / Follow / Free - the label names the mode. X-ray (the 3D view's X-Ray: off / player / player + name -
+    // "XRay", "XRay 1", "XRay 2" - key X) and the HUD (key H): the state is the colour (lit = on, syncToggles), the tooltip says it
+    this.camBtn = el('button', { type: 'button', class: 'pill tog cam-btn', 'aria-pressed': 'false', onclick: () => this.cycleCam() },
+      el('span', { class: 'tog-l' }, 'POV'), el('kbd', null, 'C'));
+    this.xrayBtn = el('button', { type: 'button', class: 'pill tog xray-btn', 'aria-pressed': 'false', onclick: () => this.cycleXray() },
+      el('span', { class: 'tog-l' }, 'XRay'), el('kbd', null, 'X'));
+    // Chat (T): the in-game chat over the view (chatOverlay.js) - off / CoD2 original (lit) / custom (lit in the lighter shade)
+    this.chatBtn = el('button', { type: 'button', class: 'pill tog chat-btn', 'aria-pressed': 'false', onclick: () => this.cycleChat() },
+      el('span', { class: 'tog-l' }, 'Chat'), el('kbd', null, 'T'));
+    this.dmgBtn = el('button', { type: 'button', class: 'pill tog dmg-btn', 'aria-pressed': 'false', onclick: () => this.setDamage(!this.damageOn) },
+      el('span', { class: 'tog-l' }, 'Damage'), el('kbd', null, 'G'));
+    this.hudBtn = el('button', { type: 'button', class: 'pill tog hud-btn active', 'aria-pressed': 'true', title: 'HUD: on - H turns it off', onclick: () => this.setHudHidden(!this.hudHidden) },
+      el('span', { class: 'tog-l' }, 'HUD'), el('kbd', null, 'H'));
+    this.togKey = null;
     this.timeNow = el('span', { class: 'clock-now' });
     this.timeTotal = el('small');
-    this.clockSub = el('div', { class: 'clock-sub' });
+    this.clockSub = el('span', { class: 'clock-sub' });
+    // the round at the playback time ("Round 17 / 24 · 2nd half") or, where they all fit, the rounds as buttons in its place
+    this.roundInfo = el('span', { class: 'rinfo' });
+    this.roundBtns = el('div', { class: 'round-btns', role: 'group', 'aria-label': 'Rounds' });
+    this.roundBtnsKey = null;
     const tlBox = el('div', { class: 'timeline' });
     this.timeline = new C2.Timeline(tlBox, (t, dir) => this.pb.seek(t, dir));
-    this.exportBtn = el('button', { class: 'pill acc', title: 'Export the current view as MP4 or GIF', onclick: () => this.view && this.view.exportVideo && this.view.exportVideo() }, icon('download', 's'), 'Export video');
+    // (the label a span: the compact bar - 1100 to 1679 px wide - shows the icon only)
+    this.exportBtn = el('button', { class: 'pill acc', title: 'Export the current view as MP4 or GIF', 'aria-label': 'Export video', onclick: () => this.view && this.view.exportVideo && this.view.exportVideo() }, icon('download', 's'), el('span', { class: 'lbl' }, 'Export'));
     // start / end markers of the export range (keys I / O; clicking a set marker's button again clears it)
-    const mark = (which, label, title) => el('button', { class: 'pill mark', title, onclick: () => this.setMark(which) }, label);
+    const mark = (which, label, title) => el('button', { class: 'pill mark', title, 'aria-label': title, 'aria-pressed': 'false', onclick: () => this.setMark(which) }, label);
     this.markBtns = { a: mark('a', '[', 'Export range: start at the current time (I) - again to clear'), b: mark('b', ']', 'Export range: end at the current time (O) - again to clear') };
+    // the sound: mute and the volume of the 3D view's game sounds (its Display section's Game sounds and Volume, which keep
+    // them: these drive those controls - syncSound)
+    this.snd = {
+      mute: el('button', { class: 'ib snd-mute', type: 'button', title: 'Mute (M)', 'aria-label': 'Mute', 'aria-pressed': 'false', onclick: () => this.toggleMute() }, icon('sound')),
+      vol: el('input', { type: 'range', class: 'snd-vol', min: '0', max: '1', step: '0.05', value: '0.3', 'aria-label': 'Volume', oninput: e => this.setVolume(Number(e.target.value)) }),
+      val: el('span', { class: 'snd-val' }), key: null };
+    // (the round buttons fit or not as the bar's width changes)
+    if (window.ResizeObserver) { this.barObserver = new ResizeObserver(() => this.fitRoundBtns()); this.barObserver.observe(this.dom.controls); }
+    // (the round text's long or short form follows the window: written anew)
+    this.onCompact = () => { this.roundBtnsKey = null; this.pb.invalidate(); };
+    COMPACT.addEventListener('change', this.onCompact);
     clear(this.dom.controls).append(
-      el('div', { class: 'play' },
-        el('button', { class: 'ib', title: '−5 s (←)', 'aria-label': 'Back 5 seconds', onclick: () => this.pb.seek(this.pb.t - CFG.SEEK_STEP_MS, -1) }, icon('back')),
-        playBtn,
-        el('button', { class: 'ib', title: '+5 s (→)', 'aria-label': 'Forward 5 seconds', onclick: () => this.pb.seek(this.pb.t + CFG.SEEK_STEP_MS, 1) }, icon('fwd'))),
-      el('div', { class: 'clock' }, this.timeNow, ' ', this.timeTotal, this.clockSub),
       tlBox,
-      el('div', { class: 'bar-r' },
-        el('label', { class: 'pill range-pill' }, el('small', null, 'Range'), scopeSel),
-        el('label', { class: 'pill' }, speedSel),
-        el('span', { class: 'marks' }, this.markBtns.a, this.markBtns.b), this.exportBtn));
+      el('div', { class: 'ctl' },
+        el('div', { class: 'play' },
+          el('button', { class: 'ib', title: 'Previous round (Shift + ←)', 'aria-label': 'Previous round', onclick: () => this.stepRound(-1) }, icon('prev')),
+          el('button', { class: 'ib', title: '−5 s (←) · one snapshot: , · 0.5 s: Shift + ,', 'aria-label': 'Back 5 seconds', onclick: () => this.pb.seek(this.pb.t - CFG.SEEK_STEP_MS, -1) }, icon('back')),
+          playBtn,
+          el('button', { class: 'ib', title: '+5 s (→) · one snapshot: . · 0.5 s: Shift + .', 'aria-label': 'Forward 5 seconds', onclick: () => this.pb.seek(this.pb.t + CFG.SEEK_STEP_MS, 1) }, icon('fwd')),
+          el('button', { class: 'ib', title: 'Next round (Shift + →)', 'aria-label': 'Next round', onclick: () => this.stepRound(1) }, icon('next'))),
+        el('div', { class: 'clock', 'aria-live': 'off' }, this.timeNow, ' ', this.timeTotal, this.clockSub),
+        this.roundInfo, this.roundBtns,
+        el('span', { class: 'grow' }),
+        el('div', { class: 'view-togs' }, this.camBtn, this.xrayBtn, this.hudBtn, this.chatBtn, this.dmgBtn),
+        el('div', { class: 'speed-seg' }, this.speedBtn, this.speedPop),
+        el('div', { class: 'snd' }, this.snd.mute, this.snd.vol, this.snd.val),
+        el('div', { class: 'bar-r' },
+          el('label', { class: 'pill range-pill', title: 'Replay range: the whole match or one round' }, scopeSel),
+          el('span', { class: 'marks' }, this.markBtns.a, this.markBtns.b), this.exportBtn)));
 
-    // shared display options (both views): the Layers popover of the rail (main.js)
+    // shared display options (both views): the Layers section of the sidebar (main.js)
     const sw = (label, key, title, small) => C2.ui.switchRow(label,
       el('input', { type: 'checkbox', checked: this.opts[key] || null, onchange: e => this.setOption(key, e.target.checked) }), { title, small });
     const nades = el('div', { class: 'grp', title: 'The thrower of a grenade is not in the demo, so grenades are shown for all players. Smoke size and duration are display constants.' },
@@ -162,9 +252,9 @@ export class Replay {
         el('div', { class: 'grp' }, el('h4', null, 'Map'),
           sw('Intermission camera', 'mapCams', "The map's intermission camera (mp_global_intermission): where the game puts the view of a spectator before he joins and at the end of the map, and where it looks"),
           sw('Hurt triggers', 'hurt', "The map's hurt triggers (trigger_hurt: the kill planes under the map, water, edges): their boxes and the damage per touch (1000: a kill)")),
-        // the viewer's own (main.js, fps.js): not a layer of the map, but the one popover of both views
+        // the viewer's own (main.js, fps.js): not a layer of the map, but the one section of both views
         this.app.fps ? el('div', { class: 'grp' }, el('h4', null, 'Viewer'),
-          C2.ui.switchRow('FPS counter', el('input', { type: 'checkbox', checked: this.app.fps.on || null, onchange: e => this.app.fps.set(e.target.checked, true) }),
+          C2.ui.switchRow('FPS counter', this.fpsBox = el('input', { type: 'checkbox', checked: this.app.fps.on || null, onchange: e => this.app.fps.set(e.target.checked, true) }),
             { title: 'The frames per second the view draws and the time between them, top right (a paused view draws none: idle). Remembered for this browser session' })) : null) };
   }
 
@@ -190,10 +280,12 @@ export class Replay {
     for (const e of d.events) {
       if (e.type === 'bomb_planted') markers.push({ t: e.t, kind: 'bomb' });
       if (e.type === 'bomb_defused') markers.push({ t: e.t, kind: 'defuse' });
+      if (e.type === 'timeout') markers.push({ t: e.t, kind: 'timeout' });      // (a zPAM timeout called: a pause sign)
     }
     if (i < 0) for (const t of d.halftimes || []) markers.push({ t, kind: 'half' });
     // (the clock's range: at least 1 ms long - the bar divides by its length)
     this.timeline.set(this.pb.range.slice(), markers, { skips: this.pb.skips, base: this.base, marks: this.timelineMarks(range) });
+    this.buildRoundBtns();
     this.buildFeed(range);
     this.emit('scope');
     this.pb.invalidate();
@@ -204,9 +296,356 @@ export class Replay {
     const s = this.selection;
     s[which] = s[which] === t ? null : t;
     if (s.a != null && s.b != null && s.b < s.a) { const x = s.a; s.a = s.b; s.b = x; }
-    for (const k of ['a', 'b']) this.markBtns[k].classList.toggle('active', s[k] != null);
+    for (const k of ['a', 'b']) { this.markBtns[k].classList.toggle('active', s[k] != null); this.markBtns[k].setAttribute('aria-pressed', String(s[k] != null)); }
     this.timeline.setSelection(s);
     this.emit('selection-range');
+  }
+
+  /* ---------- the FPS counter's count (fps.js) ---------- */
+  /** a frame the view drew: now (its animation frame's time), tick (that frame's number), src (the view) - the longest gap
+   *  between two frames drawn in a row (consecutive animation frames of the same view) is kept */
+  countFrame(now, tick, src) {
+    this.frames++;
+    const L = this.lastFrame;
+    if (L && L.src === src && tick === L.tick + 1 && now - L.now > this.frameMax) this.frameMax = now - L.now;
+    if (L) { L.now = now; L.tick = tick; L.src = src; } else this.lastFrame = { now, tick, src };
+  }
+  /** -> {frames: drawn so far, max: the longest gap since the last read (ms)}; the max starts again */
+  readFrames() {
+    const r = { frames: this.frames, max: this.frameMax };
+    this.frameMax = 0;
+    return r;
+  }
+
+  /* ---------- the player bar: rounds, speed, toggles, sound ---------- */
+  /** the numbered rounds of the demo (the ones the scoreboard counts, an interrupted one too), as the timeline labels them */
+  numberedRounds() {
+    const out = [];
+    this.d.rounds.forEach((r, k) => { if (r.kind === 'round' || r.kind === 'interrupted') out.push({ r, k, n: parseInt(r.label, 10), jump: Math.max(this.match.live[k], k ? this.d.rounds[k - 1].segEnd + 1 : 0) }); });
+    return out;
+  }
+
+  /** a button per numbered round (shown where they all fit): a click jumps to its start; the current one is lit, the ones
+   *  played are underlined in the winner's colour (updateBar); a gap at each half */
+  buildRoundBtns() {
+    const box = this.roundBtns, rs = this.numberedRounds();
+    clear(box);
+    this.roundBtnList = [];
+    let lastHalf = null;
+    for (const x of rs) {
+      if (lastHalf != null && x.r.half !== lastHalf) box.append(el('span', { class: 'rb-gap', 'aria-hidden': 'true' }));
+      lastHalf = x.r.half;
+      const win = x.r.winnerTeam === 'A' || x.r.winnerTeam === 'B' ? x.r.winnerTeam : null;
+      const b = el('button', { type: 'button', class: 'rb', title: 'Round ' + x.r.label.replace('*', '') + (x.r.kind === 'interrupted' ? ' (interrupted)' : '') + (win ? ' – won by ' + this.app.teamName(win) : ''),
+        style: win ? { '--wc': this.app.teamColor(win) } : null, onclick: () => this.gotoRound(x.k) }, String(x.n));
+      box.append(b);
+      this.roundBtnList.push({ b, x, end: x.r.end != null ? x.r.end : x.r.segEnd });
+    }
+    this.roundBtnsKey = null;
+    this.fitRoundBtns();
+  }
+  /** the round buttons in the round text's place where all of them fit in the bar's row (the window's width, the number
+   *  of rounds); else the text ("Round 17 / 24 · 2nd half"). The test is made with the text out of the row: the buttons get
+   *  its room */
+  fitRoundBtns() {
+    const box = this.roundBtns, info = this.roundInfo;
+    info.classList.add('off');
+    box.classList.remove('nofit');
+    const fit = (this.roundBtnList || []).length > 0 && box.scrollWidth <= box.clientWidth + 1;
+    box.classList.toggle('nofit', !fit);
+    info.classList.toggle('off', fit);
+  }
+
+  /** to round k's start (the whole match: a seek; a one-round range: that round's range) */
+  gotoRound(k) {
+    const x = this.numberedRounds().find(y => y.k === k);
+    if (!x) return;
+    if (this.scope >= 0 && this.scope !== k) this.setScope(k);
+    this.pb.seek(Math.max(this.pb.range[0], x.jump));
+    this.pb.invalidate();
+  }
+
+  /** the previous / next numbered round (Shift + ← / →): back goes to the current round's start first (after its first 3 s) */
+  stepRound(dir) {
+    const rs = this.numberedRounds(), t = this.pb.t;
+    if (!rs.length) return;
+    let cur = -1;
+    for (let i = 0; i < rs.length; i++) if (rs[i].jump <= t + 1) cur = i;
+    let to;
+    if (dir < 0) to = cur >= 0 && t - rs[cur].jump > 3000 ? cur : cur - 1;
+    else to = cur + 1;
+    if (to < 0 || to >= rs.length) return;
+    this.gotoRound(rs[to].k);
+  }
+
+  /** the playback speed - one of the list (CFG.SPEEDS); any other (a link's speed= not offered) becomes the nearest of it */
+  setSpeed(s) {
+    const L = CFG.SPEEDS;
+    if (!L.includes(s)) s = L.reduce((a, b) => (Math.abs(Math.log(b / s)) < Math.abs(Math.log(a / s)) ? b : a), 1);
+    if (!Number.isFinite(s) || s <= 0) s = 1;
+    this.pb.speed = s; this.pb.invalidate();
+  }
+  /** frame stepping (keys , / . and Shift + , / .): the playback pauses; one snapshot back / forward (the demo's own times: 50 ms
+   *  apart at sv_fps 20, 33 ms at zPAM's 30), or STEP_BIG_MS on to a snapshot - never out of the current round (it stops at the round's first
+   *  and last snapshot: Shift + ← / → change rounds) nor out of the replay range -> true when the time moved */
+  stepFrame(dir, big = false) {
+    if (this.pb.playing) this.pb.toggle();
+    const M = this.match, t = this.pb.t;
+    let to;
+    if (big) {
+      const want = t + dir * CFG.STEP_BIG_MS;
+      to = dir > 0 ? M.snapAfter(want - 0.001) : M.snapBefore(want + 0.001);
+    } else to = dir > 0 ? M.snapAfter(t) : M.snapBefore(t);
+    if (to == null) return false;
+    const [lo, hi] = this.stepBounds(t);
+    to = Math.min(hi, Math.max(lo, to));
+    if (!(dir > 0 ? to > t : to < t)) return false;
+    this.pb.seek(to, dir);
+    this.pb.invalidate();
+    return true;
+  }
+  /** the first and last snapshot a step may reach from t: the round t is in (events.roundAt: its stretch from just after the
+   *  round before to its end) within the replay range, without the skipped countdowns (its own at its start; the next round's
+   *  starts at this round's last ms) */
+  stepBounds(t) {
+    const M = this.match, rounds = this.d.rounds, k = C2.events.roundAt(rounds, t);
+    let lo = this.pb.range[0], hi = this.pb.range[1];
+    if (k >= 0) { lo = Math.max(lo, rounds[k].segStart + (k ? 1 : 0)); hi = Math.min(hi, rounds[k].segEnd); }
+    for (const s of this.pb.skips) { if (lo >= s[0] && lo < s[1]) lo = s[1]; if (hi >= s[0] && hi < s[1]) hi = s[0] - 0.001; }
+    const a = M.snapAfter(lo - 0.001), b = M.snapBefore(hi + 0.001);
+    return [a != null && a <= hi ? a : lo, b != null && b >= lo ? b : hi];
+  }
+  /** the next slower / faster speed of the list (keys − / +) */
+  stepSpeed(dir) {
+    const L = CFG.SPEEDS, i = L.indexOf(this.pb.speed);
+    const j = i < 0 ? L.indexOf(1) : Math.max(0, Math.min(L.length - 1, i + dir));
+    this.setSpeed(L[j]);
+  }
+  /** the speed menu open / closed (open: toggled); it closes on a choice, a click elsewhere, Escape */
+  speedMenu(open = this.speedPop.hidden) {
+    if (open === !this.speedPop.hidden) return;
+    this.speedPop.hidden = !open;
+    this.speedBtn.setAttribute('aria-expanded', String(open));
+    if (open) {
+      const close = e => {
+        if (e.type === 'keydown' ? e.key !== 'Escape' : this.speedPop.contains(e.target) || this.speedBtn.contains(e.target)) return;
+        if (e.type === 'keydown') { e.stopPropagation(); this.speedBtn.focus(); }
+        this.speedMenu(false);
+      };
+      this.speedClose = close;
+      document.addEventListener('pointerdown', close, true);
+      document.addEventListener('keydown', close, true);
+      const cur = this.speedBtns.find(b => Number(b.dataset.speed) === this.pb.speed);
+      if (cur) cur.focus();
+    } else if (this.speedClose) {
+      document.removeEventListener('pointerdown', this.speedClose, true);
+      document.removeEventListener('keydown', this.speedClose, true);
+      this.speedClose = null;
+    }
+  }
+
+  /** X-ray: the next of off / player / player + name - the 3D view's own setting (Display: X-Ray, key X; this visit) */
+  cycleXray() {
+    const v = this.views['3d'];
+    if (!v || this.view !== v || !v.setXray) return;
+    v.setXray(XRAY_CYCLE[(XRAY_CYCLE.indexOf(v.xrayMode) + 1) % XRAY_CYCLE.length], true);
+    this.syncToggles();
+  }
+  /** the HUD over the view on / off (H): the game's HUD and the viewer's kill feed in 3D, the players' names in 2D and 3D -
+   *  the Display section's switches (the 13 HUD parts) keep their values; a video export is not changed by it */
+  setHudHidden(on) {
+    this.hudHidden = !!on;
+    this.session.hudHidden = this.hudHidden;
+    const v = this.views['3d'];
+    if (v) v.needsRender = true;
+    this.emit('options');
+    this.pb.invalidate();
+    this.syncToggles();
+  }
+  /** the camera to start in: the remembered choice, else POV; POV only where the demo has someone to look through */
+  startCam() {
+    let mode = DEFAULTS.camera.mode;
+    try {
+      const v = localStorage.getItem(CAMERA_KEY);
+      if (CAMERA_MODES.some(m => m[0] === v)) mode = v;
+      else if (v === 'orbit') localStorage.removeItem(CAMERA_KEY);     // (the Orbit camera is gone: POV, the default)
+    } catch (err) { /* the default */ }
+    return mode === 'fp' && !this.hasPov() ? DEFAULTS.camera.fallback : mode;
+  }
+  /** the demo has a POV: a position sample from the recorder's player state (collect.js PF.FROM_PS) */
+  hasPov() {
+    if (this.povKnown === undefined) this.povKnown = Object.values(this.d.positions || {}).some(P => P && P.flags && P.flags.some(f => f & PF.FROM_PS));
+    return this.povKnown;
+  }
+  /** the camera of both views: 'fp' / 'follow' / 'free'; user: the viewer's choice (remembered) */
+  setCamMode(mode, user = false) {
+    if (!CAMERA_MODES.some(m => m[0] === mode)) return;
+    this.camMode = mode;
+    if (user) { try { localStorage.setItem(CAMERA_KEY, mode); } catch (err) { /* not stored */ } }
+    const v3 = this.views['3d'];
+    if (v3 && v3.cams && v3.cams.mode !== mode) v3.setMode(mode);
+    this.invalidate();
+    this.syncToggles();
+  }
+  /** the chat over the view: 'off' / 'original' / 'custom' (a boolean: original / off); remember: the viewer's choice, kept for
+   *  the visit (another demo starts with it) */
+  setChat(mode, remember = true) {
+    if (typeof mode === 'boolean') mode = mode ? 'original' : 'off';
+    this.chatMode = CHAT_MODES.includes(mode) ? mode : 'off';
+    if (remember) this.session.chat = this.chatMode;
+    // (no module yet: loaded for a demo with chat, or at T - a demo without chat then says so)
+    if (this.chat) this.chat.setMode(this.chatMode, remember);
+    else if (this.chatMode !== 'off' && (remember || this.hasChat)) { this.chatUser = remember; this.ensureChat(); }
+    this.pb.invalidate();
+    this.syncToggles();
+  }
+  /** the chat's module loaded and the chat made, in the mode chosen meanwhile */
+  ensureChat() {
+    if (this.chat || this.chatLoading) return;
+    this.chatLoading = loadChat().then(m => {
+      this.chatLoading = null;
+      if (this.destroyed || this.chat) return;
+      this.chat = new m.ChatOverlay(this, this.dom.viewport, this.app.hud);
+      this.chat.setMode(this.chatMode, !!this.chatUser);
+      this.pb.invalidate();
+    }, err => { this.chatLoading = null; console.warn('The chat could not be loaded:', err.message); });
+  }
+  /** the Chat button and T: off -> CoD2 original -> custom -> off */
+  cycleChat() { this.setChat(CHAT_MODES[(CHAT_MODES.indexOf(this.chatMode) + 1) % CHAT_MODES.length]); }
+  get chatOn() { return this.chatMode !== 'off'; }
+  /** Damage on / off (G): zPAM's damage log listed at the view's right (damageTicker.js) - only where the demo has it (else the
+   *  button is disabled); the choice is kept for the visit (a demo with the log after one without starts with it) */
+  setDamage(on, remember = true) {
+    if (remember && this.hasHits) this.session.damage = !!on;
+    this.damageOn = !!on && this.hasHits;
+    if (this.ticker) this.ticker.setOn(this.damageOn);
+    else if (this.damageOn) this.ensureTicker();
+    this.pb.invalidate();
+    this.syncToggles();
+  }
+  /** the damage list's module loaded and the list made, on or off as chosen meanwhile */
+  ensureTicker() {
+    if (this.ticker || this.tickerLoading) return;
+    this.tickerLoading = loadDamage().then(m => {
+      this.tickerLoading = null;
+      if (this.destroyed || this.ticker) return;
+      this.ticker = new m.DamageTicker(this, this.dom.viewport);
+      this.ticker.setOn(this.damageOn);
+      this.pb.invalidate();
+    }, err => { this.tickerLoading = null; console.warn('The damage list could not be loaded:', err.message); });
+  }
+  /** the player seen at t: the selected one, else the one the demo shows (the recording player or whom they spectate) */
+  povAt(t) { return this.focus != null ? this.focus : this.match.followedAt(t); }
+
+  /** the Cam button and C: POV -> Follow -> Free -> POV */
+  cycleCam() {
+    const i = CAMERA_MODES.findIndex(m => m[0] === this.camMode);
+    this.setCamMode(CAMERA_MODES[(i + 1) % CAMERA_MODES.length][0], true);
+  }
+
+  /** the Cam, X-ray and HUD buttons follow the state (also the Display section's X-Ray and the keys C / X / H) */
+  syncToggles() {
+    const v = this.views['3d'], on3d = !!(v && this.view === v), mode = v ? v.xrayMode : 'off';
+    const key = on3d + '|' + mode + '|' + this.hudHidden + '|' + this.camMode + '|' + this.chatMode + '|' + this.damageOn;
+    if (key === this.togKey) return;
+    this.togKey = key;
+    const K = this.camBtn, cam = this.camMode, camName = (CAMERA_MODES.find(m => m[0] === cam) || CAMERA_MODES[0])[1];
+    K.firstChild.textContent = camName;
+    K.classList.toggle('active', cam === 'fp');
+    K.setAttribute('aria-pressed', String(cam === 'fp'));
+    K.title = { fp: 'Camera: POV - the eyes of the selected player, else the demo\'s own view (2D: the map follows them)', follow: 'Camera: Follow - travels with the selected player (2D: the map follows them)',
+      free: 'Camera: Free - 3D: fly with W A S D, drag to look; 2D: drag and zoom the map' }[cam] + ' - C: ' +
+      CAMERA_MODES[(CAMERA_MODES.findIndex(m => m[0] === cam) + 1) % CAMERA_MODES.length][1];
+    const X = this.xrayBtn;
+    X.firstChild.textContent = XRAY_LABEL[mode] || 'XRay';
+    X.disabled = !on3d;
+    X.classList.toggle('active', on3d && mode !== 'off');
+    X.setAttribute('aria-pressed', String(on3d && mode !== 'off'));
+    X.title = !on3d ? 'X-ray works in the 3D view'
+      : { off: 'X-ray: off', player: 'X-ray 1: the players through walls', names: 'X-ray 2: the players and their names through walls' }[mode] +
+        ' - X cycles off / X-ray 1 / X-ray 2';
+    const C = this.chatBtn, cm = this.chatMode;
+    C.classList.toggle('active', cm !== 'off');
+    C.classList.toggle('alt', cm === 'custom');
+    C.setAttribute('aria-pressed', String(cm !== 'off'));
+    C.title = { off: 'Chat: off - T: the CoD2 original chat', original: 'Chat: CoD2 original - T: the custom chat', custom: 'Chat: custom - T: off' }[cm] +
+      (!this.hasChat ? ' (no chat in this demo)' : '');
+    const D = this.dmgBtn;
+    D.disabled = !this.hasHits;
+    D.classList.toggle('active', !!this.damageOn);
+    D.setAttribute('aria-pressed', String(!!this.damageOn));
+    D.title = !this.hasHits ? 'No damage log in this demo: stock CoD2 records no damage per hit - zPAM logs the recording player\'s'
+      : 'Damage: ' + (this.damageOn ? 'on' : 'off') + ' - G toggles. The recording player\'s hits from zPAM\'s damage log (rifles, scoped rifles, shotguns, grenades): per victim the damage, per hit its amount and location';
+    const H = this.hudBtn;
+    H.classList.toggle('active', !this.hudHidden);
+    H.setAttribute('aria-pressed', String(!this.hudHidden));
+    H.title = (this.hudHidden ? 'HUD: off - H turns it on' : 'HUD: on - H turns it off') + ' (the game HUD, the kill feed and the names over the view; the Display section keeps the HUD parts)';
+  }
+
+  /** the 3D view's sound, when it can play: the view shown and its sounds loaded */
+  soundView() { const v = this.views['3d']; return v && this.view === v && v.sound ? v : null; }
+  toggleMute() {
+    const v = this.soundView();
+    if (!v) return;
+    v.soundBtn.checked = !v.soundWanted;
+    v.soundBtn.dispatchEvent(new Event('change'));
+    this.syncSound();
+  }
+  setVolume(x) {
+    const v = this.soundView();
+    if (!v) return;
+    v.soundVol.value = String(x);
+    v.soundVol.dispatchEvent(new Event('input'));
+    // (moving the volume up from silence also turns the sound on, as a player's volume does)
+    if (x > 0 && !v.soundWanted) this.toggleMute();
+    this.syncSound();
+  }
+  /** the bar's sound controls follow the 3D view's (also when its Display section or a reload changed them) */
+  syncSound() {
+    const v = this.views['3d'], on = this.soundView();
+    const vol = v ? v.soundVolume : null, wanted = v ? v.soundWanted : null;
+    const key = (on ? 1 : 0) + '|' + vol + '|' + wanted + '|' + (this.view && this.view.key);
+    if (key === this.snd.key) return;
+    this.snd.key = key;
+    const S = this.snd, muted = !on || !wanted || vol === 0;
+    S.mute.disabled = S.vol.disabled = !on;
+    S.mute.classList.toggle('muted', muted);
+    S.mute.replaceChildren(icon(muted ? 'mute' : 'sound'));
+    S.mute.setAttribute('aria-pressed', String(!!on && !wanted));
+    S.mute.title = !on ? (this.view && this.view.key === '3d' ? 'The sounds are loading (or switched off by the link)' : 'Sound plays in the 3D view') : wanted ? 'Mute (M)' : 'Unmute (M)';
+    S.vol.title = S.mute.title === 'Mute (M)' || S.mute.title === 'Unmute (M)' ? 'Volume' : S.mute.title;
+    if (vol != null) S.vol.value = String(vol);
+    S.vol.style.setProperty('--val', (100 * Number(S.vol.value)) + '%');
+    S.val.textContent = on ? (wanted ? Math.round(100 * vol) + ' %' : 'Muted') : '';
+  }
+
+  /** the bar's state at t: the speed, the round buttons and the round text, the toggles, the sound */
+  updateBar(t, ri) {
+    if (this.shownSpeed !== this.pb.speed) {
+      this.shownSpeed = this.pb.speed;
+      this.speedVal.textContent = this.pb.speed + '×';
+      this.speedBtn.classList.toggle('active', this.pb.speed !== 1);
+      for (const b of this.speedBtns) { const on = Number(b.dataset.speed) === this.pb.speed; b.classList.toggle('active', on); b.setAttribute('aria-checked', String(on)); }
+    }
+    const r = ri >= 0 ? this.d.rounds[ri] : null, list = this.roundBtnList || [];
+    let played = 0;
+    for (const x of list) if (x.end <= t) played++;
+    const key = ri + '|' + played;
+    if (key !== this.roundBtnsKey) {
+      this.roundBtnsKey = key;
+      for (const x of list) { x.b.classList.toggle('cur', x.x.k === ri); x.b.classList.toggle('done', x.end <= t); }
+      const last = list.length ? list[list.length - 1].x : null, hi = this.d.halfInfo || {};
+      const numbered = r && (r.kind === 'round' || r.kind === 'interrupted');
+      const ord = n => n + (n % 10 === 1 && n % 100 !== 11 ? 'st' : n % 10 === 2 && n % 100 !== 12 ? 'nd' : n % 10 === 3 && n % 100 !== 13 ? 'rd' : 'th');
+      // (r.half counts from 1: build.js, with the halves played before the recording)
+      const half = numbered && !hi.unknown && r.half >= 1 ? ' · ' + ord(r.half) + ' half' : '';
+      // (the compact bar - 1100 to 1679 px - has less room: "17 / 24", the whole text as its tooltip; the timeline shows the halftime)
+      const full = numbered ? 'Round ' + r.label.replace('*', '') + (last ? ' / ' + last.n : '') + half : r ? this.rp.title.textContent : '';
+      setText(this.roundInfo, COMPACT.matches && numbered ? r.label.replace('*', '') + (last ? ' / ' + last.n : '') : full);
+      if (this.roundInfo.title !== full) this.roundInfo.title = full;
+    }
+    this.syncSound();
+    this.syncToggles();
   }
 
   /* ---------- kill & bomb feed (side panel) ---------- */
@@ -244,8 +683,10 @@ export class Replay {
     });
   }
 
-  /** the kills and bomb events of the range in time order, with the separators. These are not entries (evItems holds
-   *  only the entries); a round's separator jumps to its live start */
+  /** the kills and bomb events of the range in time order, with separators: each round, a warm-up phase outside every
+   *  round, each halftime (the side swaps). The separators are not entries (evItems holds only the entries); a round's
+   *  separator jumps to its live start. The kills are rows of a table (time, attacker, weapon, victim), filtered by round,
+   *  player and headshots (buildFeedFilters, applyFeedFilter) - cod4-demo's kill feed column */
   buildFeed(range) {
     const d = this.d, box = this.dom.feed;
     clear(box);
@@ -254,33 +695,135 @@ export class Replay {
     this.feedTarget = null;
     this.feedSeps = new Map();          // round index -> separator node
     this.feedSepCurrent = -1;
+    this.feedSepList = [];              // every separator: {node, round, items (its entries)}
     const items = [];
     for (const k of d.kills) if (k.t >= range[0] && k.t <= range[1]) items.push({ t: k.t, kill: k });
     for (const e of d.events) if ((e.type === 'bomb_planted' || e.type === 'bomb_defused') && e.t >= range[0] && e.t <= range[1]) items.push({ t: e.t, ev: e });
     items.sort((a, b) => a.t - b.t);
     const seps = this.separators(range);
-    let si = 0;
-    const addSep = s => {
-      const node = el('div', { class: 'feed-sep' + (s.half ? ' half' : ''), title: s.round != null ? 'Jump to the start of the round' : null,
-        onclick: s.round != null ? () => this.pb.seek(s.jump) : null }, el('span', null, s.label));
-      if (s.round != null) { node.dataset.round = String(s.round); node.dataset.t = String(s.jump); this.feedSeps.set(s.round, node); }
+    let si = 0, cur = null;
+    const addSep = sp => {
+      const node = el('div', { class: 'feed-sep' + (sp.half ? ' half' : ''), title: sp.round != null ? 'Jump to the start of the round' : null,
+        onclick: sp.round != null ? () => this.pb.seek(sp.jump) : null }, el('span', null, sp.label));
+      if (sp.round != null) { node.dataset.round = String(sp.round); node.dataset.t = String(sp.jump); this.feedSeps.set(sp.round, node); }
       box.append(node);
+      this.feedSepList.push(cur = { node, round: sp.round != null ? sp.round : null, items: [] });
     };
     for (const it of items) {
       while (si < seps.length && seps[si].t <= it.t) addSep(seps[si++]);
-      const i = this.evItems.length;
-      // the click: 2 s before the entry, and this entry the highlighted one until the playback passes it (the
-      // highlight is otherwise the latest entry at or before the time - 2 s before, the one above it)
-      const node = el('div', { class: 'map-ev future', title: 'Jump to 2 s before', onclick: () => { this.feedTarget = i; this.pb.seek(it.t - 2000); } },
-        el('span', { class: 'time' }, fmtTime(it.t - this.base)),
-        C2.ui.phaseBadge(C2.rounds.phaseAt(d.phases, it.t)),
-        el('span', { class: 'tl-what' }, it.kill ? C2.ui.killNodes(this.app, it.kill) : el('span', { style: { color: 'var(--warn)' } }, it.ev.text)));
+      const i = this.evItems.length, ri = C2.events.roundAt(d.rounds, it.t);
+      // the click: JUMP_BEFORE_MS (2 s) before the entry, and this entry the highlighted one until the playback passes it
+      // (the highlight is otherwise the latest entry at or before the time - 2 s before, the one above it)
+      const go = () => { this.feedTarget = i; this.pb.seek(it.t - CFG.JUMP_BEFORE_MS); };
+      const node = it.kill ? this.feedRow(it, ri, go) : el('div', { class: 'map-ev kf-bomb future', title: 'Jump to ' + jumpText(), onclick: go },
+        el('span', { class: 'time' }, fmtTime(it.t - this.base)), el('span', { class: 'kf-what' }, it.ev.text));
       node.dataset.t = String(it.t);
       box.append(node);
-      this.evItems.push({ t: it.t, node });
+      const entry = { t: it.t, node, kill: it.kill || null, round: ri };
+      this.evItems.push(entry);
+      if (cur) cur.items.push(entry);
     }
     while (si < seps.length) addSep(seps[si++]);
-    if (!items.length) box.append(el('div', { class: 'empty' }, 'No kills or bomb events in this range.'));
+    this.feedEmpty = el('div', { class: 'empty', hidden: !!items.length }, items.length ? 'No kill matches the filters.' : 'No kills or bomb events in this range.');
+    box.append(this.feedEmpty);
+    this.buildFeedFilters();
+    this.applyFeedFilter();
+    this.kfwFitted = false;
+    this.fitFeedColumns();
+  }
+
+  /** the weapon column's width: the widest weapon cell of the feed (icon, ≈, headshot icon), 54 - 104 px, for the rows and the
+   *  column heads (--kf-w on the kill feed column). Measured once per feed - when the column shows (frame asks again while
+   *  it is hidden: nothing laid out to measure) */
+  fitFeedColumns() {
+    if (this.kfwFitted || !this.dom.feed.offsetParent) return;
+    // (every row, also the ones a filter hides - they have no width while hidden: shown for this one measurement)
+    const hidden = (this.evItems || []).filter(e => e.node.hidden);
+    for (const e of hidden) e.node.hidden = false;
+    let w = 0;
+    for (const n of this.dom.feed.querySelectorAll('.kf-w > .kf-weapon')) w = Math.max(w, n.getBoundingClientRect().width);
+    for (const e of hidden) e.node.hidden = true;
+    const col = this.dom.feed.closest('.drawer') || this.dom.feed;
+    col.style.setProperty('--kf-w', Math.min(104, Math.max(54, Math.ceil(w))) + 'px');
+    this.kfwFitted = true;
+  }
+
+  /** a kill as a row of the table: time, attacker, weapon (with the headshot icon), victim - the round is the separator above
+   *  (and the time's tooltip); a phase other than live (zPAM's ready-up, a timeout) as its badge after the victim */
+  feedRow(it, ri, go) {
+    const k = it.kill, parts = C2.ui.killNodes(this.app, k).filter(Boolean);
+    // (killNodes: [attacker, weapon, victim, badges] - or without the attacker: a suicide, the world, an entity)
+    const byPlayer = !(parts[0].classList && parts[0].classList.contains('kf-weapon'));
+    const att = byPlayer ? parts.shift() : el('span', { class: 'dim' }, k.suicide ? 'suicide' : k.world ? 'world' : 'entity');
+    const slot = parts.shift(), victim = parts.shift(), extra = parts.filter(n => !(n.classList && n.classList.contains('kf-note')));
+    const phase = C2.rounds.phaseAt(this.d.phases, it.t);
+    if (phase && phase !== 'live') extra.push(C2.ui.phaseBadge(phase));
+    const r = ri >= 0 ? this.d.rounds[ri] : null;
+    return el('div', { class: 'map-ev kf-row future' + (k.headshot ? ' hs' : ''), title: 'Jump to ' + jumpText(), onclick: go },
+      el('span', { class: 'time', title: r ? this.roundName(r) : null }, fmtTime(it.t - this.base)),
+      el('span', { class: 'kf-att' }, att), el('span', { class: 'kf-w' }, slot), el('span', { class: 'kf-vic' }, victim, ...extra));
+  }
+  roundName(r) { return r.kind === 'aftermatch' ? 'After the match' : 'Round ' + r.label.replace('*', '') + (r.kind === 'interrupted' ? ' (interrupted)' : ''); }
+
+  /** the feed's filters: the round, a player (attacker or victim), only headshots; kept over a new range where they still
+   *  apply. Not remembered (they belong to the demo) */
+  buildFeedFilters() {
+    const F = this.dom.filters;
+    if (!F) return;
+    const d = this.d, prev = this.feedFilter || { round: -1, player: null, hs: false };
+    const rounds = this.feedSepList.filter(sp => sp.round != null).map(sp => sp.round);
+    this.feedFilter = { round: rounds.includes(prev.round) ? prev.round : -1, player: prev.player, hs: prev.hs };
+    const roundSel = el('select', { class: 'ff-round', 'aria-label': 'Filter the kill feed by round', onchange: e => { this.feedFilter.round = Number(e.target.value); this.applyFeedFilter(); } },
+      el('option', { value: '-1' }, 'All rounds'), rounds.map(k => el('option', { value: String(k) }, this.roundName(d.rounds[k]))));
+    const playerSel = el('select', { class: 'ff-player', 'aria-label': 'Filter the kill feed by player', onchange: e => { this.feedFilter.player = e.target.value === '' ? null : Number(e.target.value); this.applyFeedFilter(); } },
+      el('option', { value: '' }, 'All players'),
+      d.teams.filter(t => t.key === 'A' || t.key === 'B').map(t => el('optgroup', { label: this.app.teamName(t.key), 'data-team': t.key },
+        d.players.filter(p => p.team === t.key).map(p => el('option', { value: String(p.client) }, p.cleanName)))),
+      // the players without a team who are in the feed: every player in free-for-all (no group), else under "Others"
+      (() => {
+        const inFeed = new Set(); for (const k of d.kills) { inFeed.add(k.attacker); inFeed.add(k.victim); }
+        const rest = d.players.filter(p => p.team !== 'A' && p.team !== 'B' && inFeed.has(p.client)).map(p => el('option', { value: String(p.client) }, p.cleanName));
+        return !rest.length ? null : this.noTeams() ? rest : el('optgroup', { label: 'Others' }, rest);
+      })());
+    const hsBtn = el('button', { type: 'button', class: 'chip-btn ff-hs', title: 'Only headshots', 'aria-pressed': 'false', onclick: () => { this.feedFilter.hs = !this.feedFilter.hs; this.applyFeedFilter(); } }, 'HS');
+    const reset = el('button', { type: 'button', class: 'ib x-btn ff-reset', title: 'Clear the filters', 'aria-label': 'Clear the filters',
+      onclick: () => { this.feedFilter = { round: -1, player: null, hs: false }; this.applyFeedFilter(); } }, icon('x', 's'));
+    roundSel.value = String(this.feedFilter.round);
+    playerSel.value = this.feedFilter.player == null ? '' : String(this.feedFilter.player);
+    this.ff = { roundSel, playerSel, hsBtn, reset };
+    // (a team renamed in the score pill: the player list's group labels follow - main.js refreshTeamNames emits 'teams')
+    if (!this.offTeams) this.offTeams = this.on(what => { if (what === 'teams' && this.ff) for (const g of this.ff.playerSel.querySelectorAll('optgroup[data-team]')) g.label = this.app.teamName(g.dataset.team); });
+    F.replaceChildren(el('div', { class: 'ff-row' }, roundSel, playerSel, hsBtn, reset),
+      el('div', { class: 'kf-cols', 'aria-hidden': 'true' }, el('span', null, 'Time'), el('span', null, 'Attacker'), el('span', { class: 'c' }, 'Weapon'), el('span', null, 'Victim')));
+  }
+  /** no player is in a team (free-for-all): the 'spectator' side holds the players */
+  noTeams() { return !this.d.players.some(p => p.team === 'A' || p.team === 'B'); }
+
+  /** the filters applied: the entries that match shown, a separator where its round is chosen or one of its entries shows;
+   *  the count in the column's header ("171 kills", "12 of 171 kills") */
+  applyFeedFilter() {
+    const f = this.feedFilter || { round: -1, player: null, hs: false }, on = f.round >= 0 || f.player != null || f.hs;
+    let n = 0, all = 0, shown = 0;
+    for (const it of this.evItems || []) {
+      let ok = f.round < 0 || it.round === f.round;
+      if (ok && (f.player != null || f.hs)) ok = !!it.kill && (f.player == null || it.kill.attacker === f.player || it.kill.victim === f.player) && (!f.hs || !!it.kill.headshot);
+      it.node.hidden = !ok;
+      if (it.kill) { all++; if (ok) n++; }
+      if (ok) shown++;
+    }
+    for (const sp of this.feedSepList || []) sp.node.hidden = on && !(f.round >= 0 ? sp.round === f.round : sp.items.some(x => !x.node.hidden));
+    if (this.feedEmpty && this.evItems.length) this.feedEmpty.hidden = shown > 0;
+    if (this.dom.count) setText(this.dom.count, on ? n + ' of ' + all + ' kills' : all + (all === 1 ? ' kill' : ' kills'));
+    if (this.ff) {
+      this.ff.roundSel.value = String(f.round);
+      this.ff.playerSel.value = f.player == null ? '' : String(f.player);
+      this.ff.hsBtn.setAttribute('aria-pressed', String(!!f.hs));
+      this.ff.hsBtn.classList.toggle('on', !!f.hs);
+      this.ff.reset.classList.toggle('off', !on);
+      this.ff.reset.disabled = !on;
+    }
+    const c = this.evCurrent >= 0 && this.evItems[this.evCurrent];
+    if (c && !c.node.hidden) this.scrollFeedTo(c.node);
   }
 
   /* ---------- team panel: players of the round at the playback time ---------- */
@@ -438,12 +981,15 @@ export class Replay {
       this.playBtn.replaceChildren(icon(this.playing ? 'pause' : 'play'));
     }
     this.timeline.setCurrent(r);
-    this.timeline.setTime(t);
+    this.timeline.setTime(t, this.pb.playing);
     this.updateTeamPanel(t);
+    this.updateBar(t, r);
     // the score pill: the rounds won up to now (the final score only on request: overview.js)
     C2.tabs.overview.update(this.scoreNow, this.rp.title.textContent, rl ? rl.split(' · ')[1] : '', this.match.bombTimer(t),
       { A: this.match.factionAt('A', t), B: this.match.factionAt('B', t) });
     if (this.view) this.view.draw(t);
+    if (this.chat) this.chat.update(t);
+    if (this.ticker) this.ticker.update(t);
     C2.mapStats.refresh();
     // feed: the latest entry highlighted and kept in view, the ones after the playback time dimmed - a clicked entry
     // (feedTarget) is the highlighted one from the 2 s before it until the playback passes it
@@ -451,7 +997,7 @@ export class Replay {
       let cur = -1;
       for (let i = 0; i < this.evItems.length; i++) if (this.evItems[i].t <= t) cur = i; else break;
       const tg = this.feedTarget != null ? this.evItems[this.feedTarget] : null;
-      if (tg && t >= tg.t - 2001 && t < tg.t) cur = this.feedTarget;
+      if (tg && t >= tg.t - CFG.JUMP_BEFORE_MS - 1 && t < tg.t) cur = this.feedTarget;
       else this.feedTarget = null;
       if (cur !== this.evCurrent) {
         const prev = this.evCurrent;
@@ -464,6 +1010,7 @@ export class Replay {
         this.evCurrent = cur;
       }
     }
+    if (!this.kfwFitted) this.fitFeedColumns();
     // the separator of the round at the playback time
     if (this.feedSeps && this.feedSeps.size) {
       const ri = C2.events.roundAt(this.d.rounds, t);
@@ -494,6 +1041,13 @@ export class Replay {
   }
 
   destroy() {
+    if (this.barObserver) this.barObserver.disconnect();
+    for (const w of this.soundWaits || []) clearInterval(w);
+    this.speedMenu(false);
+    this.destroyed = true;
+    if (this.chat) this.chat.destroy();
+    if (this.ticker) this.ticker.destroy();
+    COMPACT.removeEventListener('change', this.onCompact);
     this.pb.stop();
     this.pb.onFrame = () => {};
     C2.mapStats.close();

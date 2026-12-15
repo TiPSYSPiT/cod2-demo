@@ -4,16 +4,17 @@
  * play from the start without a second click. A demo opened without one (index.html?demo=...) leaves it
  * suspended: the 3D view then shows a "click to enable sound" hint. */
 
-// (a new key with the new defaults: the choices kept under 'cod2demo3d.sound' before are not carried over)
-export const SOUND_KEY = 'cod2demo3d.sound2';     // 'on' / 'off' (default on) and '.volume' (0 - 1, default 0.2)
-export const DEFAULT_VOLUME = 0.2;
+import { DEFAULTS, SOUND_KEY } from './defaults.js';
+export { SOUND_KEY };                             // 'on' / 'off' and '.volume' (0 - 1): defaults.js
+export const DEFAULT_VOLUME = DEFAULTS.sound.volume;
 
 const stored = key => { try { return localStorage.getItem(key); } catch (err) { return null; } };
 let ctx = null;
 
 /** sound wanted: on unless the user switched it off (?sound=off: no sounds at all) */
 export function soundWanted() {
-  return stored(SOUND_KEY) !== 'off' && new URLSearchParams(location.search).get('sound') !== 'off';
+  const v = stored(SOUND_KEY);
+  return (v === 'on' ? true : v === 'off' ? false : DEFAULTS.sound.on) && new URLSearchParams(location.search).get('sound') !== 'off';
 }
 
 /** the volume the user set, else the default */

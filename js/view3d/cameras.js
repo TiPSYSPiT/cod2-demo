@@ -1,15 +1,14 @@
-/* Camera modes of the 3D view (world Z up):
- *   orbit   - rotate / pan / zoom around a point (mouse: left rotate, right pan, wheel zoom)
+/* Camera modes of the 3D view (world Z up), in the order the Cam button and C cycle them (defaults.js CAMERA_MODES):
+ *   fp      - POV: first person, the selected player's eye with their view angles
+ *   follow  - a camera that travels with the selected player (drag to turn around them, wheel: distance)
  *   free    - fly: drag to look, W A S D move, R / F (or Q / E) up / down, Shift fast, wheel = speed
- *   follow  - orbit camera that travels with the selected player (drag to turn around them)
- *   fp      - first person: the selected player's eye with their view angles */
+ * (the Orbit camera of before is gone, as in cod4-demo: the overview is the free camera's) */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { forward } from './actors.js';
 import { FP_FOV } from './viewmodel.js';
 
-export const MODES = [['orbit', 'Orbit'], ['free', 'Free fly'], ['follow', 'Follow player'], ['fp', 'First person']];
-const DAMPING = 0.12;                // the orbit / follow camera's damping per 60 Hz frame
+const DAMPING = 0.12;                // the follow camera's damping per 60 Hz frame
 const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyR', 'KeyF', 'ShiftLeft', 'ShiftRight']);
 
 export class Cameras {
@@ -17,7 +16,9 @@ export class Cameras {
     this.camera = camera;
     this.dom = dom;
     this.onChange = onChange;
-    this.mode = 'orbit';
+    this.mode = 'free';
+    this.yaw = 0;
+    this.pitch = 0;
     camera.up.set(0, 0, 1);
     this.orbit = new OrbitControls(camera, dom);
     this.orbit.enableDamping = true;
@@ -47,21 +48,14 @@ export class Cameras {
 
   setMode(mode) {
     if (mode === this.mode) return;
-    const prev = this.mode;
     this.mode = mode;
-    this.orbit.enabled = mode === 'orbit' || mode === 'follow';
+    this.orbit.enabled = mode === 'follow';
     if (mode === 'free') {
       // keep the current view
       const d = new THREE.Vector3();
       this.camera.getWorldDirection(d);
       this.yaw = Math.atan2(d.y, d.x);
       this.pitch = Math.asin(Math.max(-1, Math.min(1, d.z)));
-    }
-    if (mode === 'orbit' && prev !== 'follow') {
-      // orbit around the point in front of the camera
-      const d = new THREE.Vector3();
-      this.camera.getWorldDirection(d);
-      this.orbit.target.copy(this.camera.position).addScaledVector(d, 600);
     }
     if (mode === 'follow') this.followLast = null;
     this.fpLast = null;
@@ -80,14 +74,15 @@ export class Cameras {
     this.onChange();
   }
 
-  /** fit the orbit camera to a world box {mins, maxs} */
+  /** the overview: the free camera above and south of a world box {mins, maxs}, looking at its centre */
   frame(box) {
     const c = new THREE.Vector3((box.mins[0] + box.maxs[0]) / 2, (box.mins[1] + box.maxs[1]) / 2, box.mins[2]);
     const size = Math.max(box.maxs[0] - box.mins[0], box.maxs[1] - box.mins[1]);
-    this.orbit.target.copy(c);
     this.camera.position.set(c.x - size * 0.15, c.y - size * 0.65, c.z + size * 0.75);
+    const d = c.clone().sub(this.camera.position).normalize();
+    this.yaw = Math.atan2(d.y, d.x);
+    this.pitch = Math.asin(Math.max(-1, Math.min(1, d.z)));
     this.camera.lookAt(c);
-    this.orbit.update();
     this.onChange();
   }
 
@@ -129,7 +124,6 @@ export class Cameras {
    *  selected player or null. Returns true while the camera moves. */
   tick(dt, target) {
     const cam = this.camera;
-    if (this.mode === 'orbit') return this.orbit.update();
     if (this.mode === 'free') {
       const k = this.keys;
       const f = new THREE.Vector3(Math.cos(this.pitch) * Math.cos(this.yaw), Math.cos(this.pitch) * Math.sin(this.yaw), Math.sin(this.pitch));

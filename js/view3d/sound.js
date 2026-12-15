@@ -395,7 +395,8 @@ export class SoundSystem {
     }
     this.duck = this.duckAt(t, fp);
     if (t === last) { this.updateLoops(t, L, fp, true); return; }
-    const rate = Math.max(0.5, Math.min(MAX_SPEED, pb.speed || 1));
+    // (0.1x too: the sounds slowed down and pitched down with the speed, as at every speed of the list - cod4-demo's)
+    const rate = Math.max(0.1, Math.min(MAX_SPEED, pb.speed || 1));
     for (let i = ub(this.times, last), n = ub(this.times, t); i < n; i++) {
       const e = this.events[i], own = fp != null && e[5] === fp;
       if (e[6] && !own) continue;                              // (the watched player's own local sound)

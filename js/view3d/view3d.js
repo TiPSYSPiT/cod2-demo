@@ -9,7 +9,8 @@ import { LightProbe } from './lightProbe.js';
 import { Actors, EYE, stanceOf } from './actors.js';
 import { Effects } from './effects.js';
 import { FxPlayer } from './fx.js';
-import { Cameras, MODES } from './cameras.js';
+import { Cameras } from './cameras.js';
+import { CAMERA_KEY as CAM_KEY, KEYS, HUD_KEY, DEFAULTS, displayValue, clearOptions } from '../app/defaults.js';
 import { Props } from './props.js';
 import { Sky } from './sky.js';
 import { SoundSystem } from './sound.js';
@@ -21,7 +22,7 @@ import { ModelBatches } from './modelBatch.js';
 import { frameOf } from './actors.js';
 import { CharacterLibrary } from './characters.js';
 import { prefetch } from './data.js';
-import { InfoHint, fadeHint, holdHint } from '../app/infoHint.js';
+import { InfoHint, fadeHint, holdHint, dropHint } from '../app/infoHint.js';
 import { CookieShadows, COOKIE_LAYER, WORLD_LAYER } from './shadows.js';
 import { LightGrid } from './lightGrid.js';
 import { gameObjectFilter, precachedRule, Exploders, ScriptedParts } from './gameObjects.js';
@@ -37,38 +38,26 @@ const pixelRatio = () => Math.min(2, window.devicePixelRatio || 1);
 const C2 = window.C2;
 const { el, icon, switchRow, selectRow } = C2.ui;
 const CFG = C2.mapConfig;
-const CAM_KEY = 'cod2demo3d.camera2';           // the camera (default fp: the demo's own view): written only by the user's choice
-const PROPS_KEY = 'cod2demo3d.props';
-const KILLFEED_KEY = 'cod2demo3d.killfeed';      // 'on' / 'off' (default off; never on with the HUD's kill feed - settings version 7)
-const HEAD_ICONS_KEY = 'cod2demo3d.headIcons';    // 'on' / 'off' (default on): the game's head icons and talk balloons (session)
-const TRACERS_KEY = 'cod2demo3d.tracers';         // 'on' / 'off' (default off): the bullet tracers (session)
-const ENEMY_NAMES_KEY = 'cod2demo3d.enemyNames';  // 'on' / 'off' (default off): the names over enemies (session)
-const ITEMS_KEY = 'cod2demo3d.items';             // 'on' / 'off' (default on): grenades in flight, dropped weapons (session)
-const CASINGS_KEY = 'cod2demo3d.casings';         // 'on' / 'off' (default off): the shell casings (session)
-const VIEW_LINES_KEY = 'cod2demo3d.viewLines';    // 'on' / 'off' (default off): the players' view lines (session)
-const RINGS_KEY = 'cod2demo3d.rings';             // 'on' / 'off' (default off): the team rings at the players' feet (session)
-const SHAKE_KEY = 'cod2demo3d.shake';             // 'on' / 'off' (default on): the camera shake in first person (session)
-const FX_KEY = 'cod2demo3d.fx';                  // 'game' / 'simple'
-const PLAYERS_KEY = 'cod2demo3d.players';        // 'simple' / 'models'
-const SHADOWS_KEY = 'cod2demo3d.shadows';        // 'on' / 'off' (default on)
-const VIEWMODEL_KEY = 'cod2demo3d.viewmodel';    // 'on' / 'off' (default on): the first-person weapon
+// the options' keys (the storage each is kept in and their defaults: defaults.js KEYS / DEFAULTS.display)
+const PROPS_KEY = KEYS.props[1], KILLFEED_KEY = KEYS.killfeed[1], FX_KEY = KEYS.fx[1], PLAYERS_KEY = KEYS.players[1];
+const SHADOWS_KEY = KEYS.shadows[1], VIEWMODEL_KEY = KEYS.viewmodel[1];                       // (localStorage)
+const HEAD_ICONS_KEY = KEYS.headIcons[1], TRACERS_KEY = KEYS.tracers[1], ENEMY_NAMES_KEY = KEYS.enemyNames[1], ITEMS_KEY = KEYS.items[1];
+const CASINGS_KEY = KEYS.casings[1], VIEW_LINES_KEY = KEYS.viewLines[1], RINGS_KEY = KEYS.rings[1], SHAKE_KEY = KEYS.shake[1];   // (sessionStorage)
 // the first-person eye's way onto a mounted MG's tag_player and back: at most TURRET_BLEND_SPEED units per ms (about a
 // sprint), TURRET_BLEND_MS .. TURRET_BLEND_MAX_MS long (the game snaps; the server moves the player onto the spot - and
 // off it - in one snapshot, up to 60 units)
 const TURRET_BLEND_MS = 150, TURRET_BLEND_MAX_MS = 400, TURRET_BLEND_SPEED = 0.25;
 const GUN_SHAKE_FADE = 60;          // ms: a mounted MG's fire shake fades in / out (gunShakeAt)
-const MODE_HELP = { orbit: 'Left drag: rotate · right drag: pan · wheel: zoom · click a player: select',
-  free: 'Drag: look · W A S D: move · R / F: up / down · Shift: fast · wheel: speed',
-  follow: 'Follows the selected player · drag: turn around them · wheel: distance',
-  fp: 'Eyes of the selected player (their real view angles)' };
+const MODE_HELP = { free: 'Free camera · drag: look · W A S D: move · R / F: up / down · Shift: fast · wheel: speed · C: POV',
+  follow: 'Follow · travels with the selected player · drag: turn around them · wheel: distance · C: Free',
+  fp: 'POV · the eyes of the selected player (their real view angles), else the demo\'s own view · C: Follow' };
 const stored = key => { try { return localStorage.getItem(key); } catch (err) { return null; } };
 const store = (key, v) => { try { localStorage.setItem(key, v); } catch (err) { /* not stored */ } };
-// X-Ray: remembered for the browser session only (the user's choice)
-const XRAY_KEY = 'cod2demo3d.xray';              // 'off' / 'player' / 'names'
+// X-Ray: remembered for the browser session only (the user's choice): 'off' / 'player' / 'names'
+const XRAY_KEY = KEYS.xray[1];
 const sessionGet = key => { try { return sessionStorage.getItem(key); } catch (err) { return null; } };
 const sessionSet = (key, v) => { try { sessionStorage.setItem(key, v); } catch (err) { /* not stored */ } };
-// the game's HUD in first person (hud.js): per part 'on' / 'off', remembered for the browser session
-const HUD_KEY = 'cod2demo3d.hud.';
+// the game's HUD in first person (hud.js): per part 'on' / 'off', remembered for the browser session (HUD_KEY + part)
 const HUD_TITLES = {
   compass: "The game's compass: turning with the view, the teammates, the objectives (bomb sites), enemies only while they fire",
   score: 'The team score as the server shows it (stock game or zPAM), updated live',
@@ -233,31 +222,12 @@ export class View3D {
     this.cams = new Cameras(this.camera, this.renderer.domElement, () => { this.needsRender = true; });
     this.buildToolbar();
     this.setKillfeed(false);                      // (decided with the HUD parts below: the two kill feeds are exclusive)
-    this.setHeadIcons(sessionGet(HEAD_ICONS_KEY) !== 'off');
-    this.setTracers(sessionGet(TRACERS_KEY) === 'on');
-    this.setEnemyNames(sessionGet(ENEMY_NAMES_KEY) === 'on');
-    this.setItems(sessionGet(ITEMS_KEY) !== 'off');
-    this.setCasings(sessionGet(CASINGS_KEY) === 'on');
-    this.setViewLines(sessionGet(VIEW_LINES_KEY) === 'on');
-    this.setRings(sessionGet(RINGS_KEY) === 'on');
-    this.setShake(sessionGet(SHAKE_KEY) !== 'off');
-    // first person without a selected player: the demo's own view (the recorder's eyes, or whom he spectated)
-    let mode = 'fp';
-    const m0 = stored(CAM_KEY);
-    if (MODES.some(m => m[0] === m0)) mode = m0;
-    this.setMode(mode);
-    this.setPlayersMode(stored(PLAYERS_KEY) === 'simple' ? 'simple' : 'models');
-    this.setFxMode(stored(FX_KEY) === 'simple' ? 'simple' : 'game');
-    this.setShadows(new URLSearchParams(location.search).get('shadows') !== 'off' && stored(SHADOWS_KEY) !== 'off');
-    this.setViewModel(stored(VIEWMODEL_KEY) !== 'off');
-    // the kill feed: the game's (the HUD part, default on, remembered for the session) or the viewer's overlay
-    // (Display, default off, remembered) - never both. The overlay remembered on: the game's defaults to off (it was
-    // switched off with it, in an earlier session); both remembered on: the game's wins (the overlay stored off)
-    const overlay = stored(KILLFEED_KEY) === 'on';
-    for (const [k, , def] of HUD_PARTS) { const v = sessionGet(HUD_KEY + k); this.setHudPart(k, v == null ? (k === 'killfeed' ? def && !overlay : def) : v === 'on'); }
-    if (overlay) { if (this.hud.parts.killfeed) store(KILLFEED_KEY, 'off'); else this.setKillfeed(true); }
+    // the camera of both views (replay.js camMode: the remembered choice, else POV - first person without a selected player is the
+    // demo's own view, the recorder's eyes or whom he spectated; a demo without a POV starts free)
+    this.setMode(this.R.camMode);
     this.xray = new XRay(this.renderer);
-    this.setXray(sessionGet(XRAY_KEY));
+    // the Display and Camera sections' options: the remembered choices, else the defaults (defaults.js)
+    this.applyOptions();
 
     // click a player to select them (not after a drag)
     let down = null;
@@ -380,7 +350,7 @@ export class View3D {
             this.scene.add(this.props.group);
             this.shadows.invalidate();
             if (this.actors.grid) this.props.applyGrid(this.actors.grid);
-            this.propsSel.value = this.props.setMode(stored(PROPS_KEY) || 'high');
+            this.propsSel.value = this.props.setMode(displayValue('props'));
             this.propsRow.hidden = false;
             this.compileAhead();
           }
@@ -419,7 +389,7 @@ export class View3D {
     const cam = (new URLSearchParams(location.search).get('cam') || '').split(',').map(Number);
     if (cam.length === 5 && cam.every(Number.isFinite)) {
       this.cams.place(...cam);
-      if (this.modeSel) this.modeSel.value = 'free';
+      if (this.R.camMode !== 'free') { this.R.camMode = 'free'; this.R.syncToggles(); }
       this.camHint.textContent = MODE_HELP.free;
       fadeHint(this.camHint);
     }
@@ -445,21 +415,19 @@ export class View3D {
     this.info.set(text + ' Showing a grid as the ground.', { warn: true });
   }
 
-  /* ---------- options: the Camera and Display popovers of the rail (main.js: panels) ---------- */
+  /* ---------- options: the Camera and Display sections of the sidebar (main.js: panels) ---------- */
   buildToolbar() {
-    const SHORT = { orbit: 'Orbit', free: 'Free', follow: 'Follow', fp: '1st P.' };
-    this.modeSel = C2.ui.segmented(MODES.map(([k, label]) => [k, SHORT[k] || label, label]), v => this.setMode(v, true));
     const playerSel = el('select', { onchange: e => { const v = e.target.value; if (v === '') { if (this.R.focus != null) this.R.setFocus(this.R.focus); } else if (Number(v) !== this.R.focus) this.R.setFocus(Number(v)); } });
     this.playerSel = playerSel;
     this.fillPlayerSelect();
-    this.propsSel = el('select', { onchange: e => this.setPropsMode(e.target.value) },
+    this.propsSel = el('select', { onchange: e => this.setPropsMode(e.target.value, true) },
       el('option', { value: 'high' }, 'Models'), el('option', { value: 'boxes' }, 'Boxes'), el('option', { value: 'off' }, 'Off'));
     this.propsRow = selectRow('Props', this.propsSel, 'Static models (misc_model props): the real models, see-through boxes of their bounds, or none');
     this.propsRow.hidden = true;
-    this.playersSel = el('select', { onchange: e => this.setPlayersMode(e.target.value) },
+    this.playersSel = el('select', { onchange: e => this.setPlayersMode(e.target.value, true) },
       el('option', { value: 'simple' }, 'Simple'), el('option', { value: 'models' }, 'Models'));
-    this.xraySel = el('select', { onchange: e => this.setXray(e.target.value) }, ...XRAY_MODES.map(([v, label]) => el('option', { value: v }, label)));
-    this.fxSel = el('select', { onchange: e => this.setFxMode(e.target.value) },
+    this.xraySel = el('select', { onchange: e => this.setXray(e.target.value, true) }, ...XRAY_MODES.map(([v, label]) => el('option', { value: v }, label)));
+    this.fxSel = el('select', { onchange: e => this.setFxMode(e.target.value, true) },
       el('option', { value: 'game' }, 'Game'), el('option', { value: 'simple' }, 'Simple'));
     // sound: on at 20 % unless the user changed it (audio.js: remembered; started by the loading click)
     this.soundWanted = soundWanted();
@@ -490,10 +458,10 @@ export class View3D {
     this.hudBoxes = {};
     for (const [k] of HUD_PARTS) this.hudBoxes[k] = el('input', { type: 'checkbox', onchange: e => this.setHudPart(k, e.target.checked, true) });
     this.panels = [
-      { key: 'camera', title: 'Camera', hint: 'C cycles', icon: 'camera', node: el('div', { class: 'pop-body' },
-        el('div', { class: 'grp' }, this.modeSel,
-          selectRow('Player', playerSel, 'Selected player (follow / first person); also click a player in the view or the team panel'),
-          el('button', { class: 'tb wide', title: 'Back to the overview', onclick: () => this.resetView() }, icon('reset', 's'), 'Reset view')),
+      { key: 'camera', title: 'Camera', hint: 'Cam button / C', icon: 'camera', node: el('div', { class: 'pop-body' },
+        el('div', { class: 'grp' },
+          selectRow('Player', playerSel, 'Selected player (POV / Follow); also click a player in the view or the team panel'),
+          el('button', { class: 'tb wide', title: 'The free camera back over the players\' area', onclick: () => this.resetView() }, icon('reset', 's'), 'Reset free camera')),
         el('div', { class: 'grp' }, el('h4', null, 'First person'),
           switchRow('Camera shake', this.shakeBox, { title: "The game's camera shake: near an earthquake of the scripts (the bomb's explosion) and on a mounted MG42 while it fires" }),
           switchRow('Weapon', this.viewmodelBox, { title: "The weapon in the player's hands, with the game's own view animations; aiming down the sights zooms as in the game (exact for the recording player, approximated for the others). The game's crosshair is always shown" })),
@@ -514,7 +482,8 @@ export class View3D {
           switchRow('Shell casings', this.casingsBox, { title: "The cases each shot ejects (bolt-action rifles and the shotgun: when the bolt is worked), the game's shell eject effect at the gun's ejection port; as in the game only near the camera (rifles 100 units, pistols 250)" }),
           switchRow('Head icons', this.headIconsBox, { title: "The game's icons over the players' heads: the team icon the server gives them, the talk balloon while a teammate talks (voice chat), the connection-problem icon. In first person as that player sees them (teammates only), in the other cameras all" }),
           switchRow('Shadows', this.shadowsBox, { title: 'Soft shadows of the players and corpses on the ground, along the sun (as the game\'s character shadows; the world\'s own shadows are in its lightmaps)' })),
-        this.soundRows) }
+        this.soundRows,
+        el('button', { class: 'tb wide', title: 'Every Display and Camera choice, the sound, the FPS counter and the camera back to the defaults', onclick: () => this.resetDefaults() }, icon('reset', 's'), 'Reset to defaults')) }
     ];
   }
   fillPlayerSelect() {
@@ -532,16 +501,59 @@ export class View3D {
   }
   syncPlayerSelect() { this.playerSel.value = this.R.focus != null ? String(this.R.focus) : ''; this.needsRender = true; }
 
-  /** user: the viewer's own choice (remembered) */
+  /** the camera: 'fp' (POV) / 'follow' / 'free' - the one camera state of both views is the Replay's (replay.js setCamMode,
+   *  the Cam button and C), which this follows; user: the viewer's own choice (remembered) */
   setMode(mode, user = false) {
     this.cams.setMode(mode);
-    this.modeSel.value = mode;
+    if (this.R.camMode !== mode) { this.R.camMode = mode; this.R.syncToggles(); }
     this.R.invalidate();
     if (user) store(CAM_KEY, mode);
     this.camHint.textContent = MODE_HELP[mode];
     this.camHint.hidden = false;
     fadeHint(this.camHint);
     this.needsRender = true;
+  }
+  /** the Display and Camera sections' options from their remembered choices, else the defaults (defaults.js) - at the start
+   *  and after "Reset to defaults". The kill feed: the game's (the HUD part, remembered for the session) or the viewer's
+   *  overlay (Display, remembered) - never both. The overlay remembered on: the game's defaults to off (it was switched off
+   *  with it, in an earlier session); both remembered on: the game's wins (the overlay stored off) */
+  applyOptions() {
+    this.setHeadIcons(displayValue('headIcons'));
+    this.setTracers(displayValue('tracers'));
+    this.setEnemyNames(displayValue('enemyNames'));
+    this.setItems(displayValue('items'));
+    this.setCasings(displayValue('casings'));
+    this.setViewLines(displayValue('viewLines'));
+    this.setRings(displayValue('rings'));
+    this.setShake(displayValue('shake'));
+    this.setPlayersMode(displayValue('players') === 'simple' ? 'simple' : 'models');
+    this.setFxMode(displayValue('fx') === 'simple' ? 'simple' : 'game');
+    this.setShadows(new URLSearchParams(location.search).get('shadows') !== 'off' && displayValue('shadows'));
+    this.setViewModel(displayValue('viewmodel'));
+    const overlay = displayValue('killfeed');
+    for (const [k, , def] of HUD_PARTS) { const v = sessionGet(HUD_KEY + k); this.setHudPart(k, v == null ? (k === 'killfeed' ? def && !overlay : def) : v === 'on'); }
+    if (overlay) { if (this.hud.parts.killfeed) store(KILLFEED_KEY, 'off'); else this.setKillfeed(true); }
+    else if (this.killfeed.visible) this.setKillfeed(false);
+    this.setXray(displayValue('xray'));
+    if (this.props && this.propsSel) this.propsSel.value = this.props.setMode(displayValue('props'));
+  }
+  /** "Reset to defaults" (the Display section, cod4-demo's): every saved Display, Camera / HUD, sound and viewer choice and the
+   *  camera forgotten (defaults.js clearOptions), the view back to the defaults */
+  resetDefaults() {
+    clearOptions();
+    this.applyOptions();
+    this.soundVolume = DEFAULTS.sound.volume;
+    this.soundVol.value = String(this.soundVolume);
+    if (this.sounds) this.sounds.setVolume(this.soundVolume);
+    this.soundWanted = DEFAULTS.sound.on;
+    this.setSound(this.soundWanted);
+    const R = this.R;
+    if (R.app.fps) R.app.fps.set(DEFAULTS.viewer.fps);
+    if (R.fpsBox) R.fpsBox.checked = !!DEFAULTS.viewer.fps;
+    R.setCamMode(R.startCam());
+    R.togKey = null; R.syncToggles(); R.syncSound();
+    this.needsRender = true;
+    R.invalidate();
   }
   /** the viewer's kill feed overlay (Display, Kill feed) - on, it switches the game's (HUD part) off: never both */
   setKillfeed(on, user = false) {
@@ -643,27 +655,27 @@ export class View3D {
     this.soundHint.hidden = !held;
     this.soundNote.textContent = held ? 'click to start' : '';
   }
-  setPlayersMode(mode) {
+  setPlayersMode(mode, user = false) {
     mode = mode === 'models' ? 'models' : 'simple';
     this.playersSel.value = mode;
     this.actors.setMode(mode);
-    store(PLAYERS_KEY, mode);
+    if (user) store(PLAYERS_KEY, mode);
     this.R.invalidate();
     this.needsRender = true;
   }
   /** X-Ray: 'off' | 'player' | 'names' (xray.js) */
-  setXray(mode) {
+  setXray(mode, user = false) {
     mode = XRAY_MODES.some(m => m[0] === mode) ? mode : 'off';
     this.xrayMode = mode;
     if (this.xraySel) this.xraySel.value = mode;
-    sessionSet(XRAY_KEY, mode);
+    if (user) sessionSet(XRAY_KEY, mode);
     this.R.invalidate();
     this.needsRender = true;
   }
-  setFxMode(mode) {
+  setFxMode(mode, user = false) {
     mode = mode === 'simple' ? 'simple' : 'game';
     this.fxSel.value = mode;
-    store(FX_KEY, mode);
+    if (user) store(FX_KEY, mode);
     const apply = ok => {
       const on = mode === 'game' && ok;
       this.fx.setEnabled(on);
@@ -674,10 +686,10 @@ export class View3D {
     };
     if (mode === 'game') this.fx.load().then(apply); else apply(true);
   }
-  setPropsMode(mode) {
+  setPropsMode(mode, user = false) {
     if (!this.props) return;
     this.propsSel.value = this.props.setMode(mode);
-    store(PROPS_KEY, mode);
+    if (user) store(PROPS_KEY, mode);
     this.shadows.invalidate();                 // the props occlude (shadows.js)
     this.updateHint();
     this.needsRender = true;
@@ -695,13 +707,12 @@ export class View3D {
   }
   resetView() {
     const M = this.M, b = M.bbox;
-    if (this.cams.mode !== 'orbit') this.setMode('orbit', true);
+    if (this.cams.mode !== 'free') this.setMode('free', true);
     if (b) this.cams.frame({ mins: [b.minX, b.minY, M.zRange[0]], maxs: [b.maxX, b.maxY, M.zRange[1]] });
   }
   capturesKeys(e) {
     if (!this.visible) return false;
-    if (e.code === 'KeyC') { const i = MODES.findIndex(m => m[0] === this.cams.mode); this.setMode(MODES[(i + 1) % MODES.length][0], true); return true; }
-    if (e.code === 'KeyX') { const i = XRAY_MODES.findIndex(m => m[0] === this.xrayMode); this.setXray(XRAY_MODES[(i + 1) % XRAY_MODES.length][0]); return true; }
+    if (e.code === 'KeyX') { const i = XRAY_MODES.findIndex(m => m[0] === this.xrayMode); this.setXray(XRAY_MODES[(i + 1) % XRAY_MODES.length][0], true); return true; }
     return this.cams.captureKey(e);
   }
 
@@ -730,7 +741,7 @@ export class View3D {
     // the enemies (no names unless Enemy names): of the player in first person, else of the selected one, else of the
     // player the demo's view follows; X-Ray's "Player + name" names everyone
     const ref = this.cams.mode === 'fp' && this.fpClient != null ? this.fpClient : R.focus != null ? R.focus : this.M.followedAt(t);
-    this.actors.update(t, { shown: R.shownPlayers(), focus: R.focus, hover: R.hover, labels: R.opts.labels || this.xrayMode === 'names', lastKnown: R.opts.lastKnown,
+    this.actors.update(t, { shown: R.shownPlayers(), focus: R.focus, hover: R.hover, labels: (R.opts.labels && !R.hudHidden) || this.xrayMode === 'names', lastKnown: R.opts.lastKnown,
       enemyOf: this.enemyNames || this.xrayMode === 'names' ? null : ref });
     this.effects.modelGrenades = this.items.update(t);
     this.effects.modelBomb = this.items.bombDrawn;
@@ -744,6 +755,8 @@ export class View3D {
     }
     this.aimTurrets(t);
     if (this.mapMarks) this.mapMarks.set(R.opts.mapCams, R.opts.hurt);
+    // (the player bar's HUD button: the viewer's kill feed hidden with the HUD - its Display switch keeps its value)
+    if (this.hudOff !== !!R.hudHidden) { this.hudOff = !!R.hudHidden; this.stage.classList.toggle('hud-off', this.hudOff); }
     this.killfeed.update(t);
     this.needsRender = true;
   }
@@ -910,9 +923,10 @@ export class View3D {
     if (this.renderer.getPixelRatio() !== pixelRatio()) this.resize();
     const dt = this.last == null ? 0 : Math.min(0.1, (now - this.last) / 1000);
     this.last = now;
+    this.ticks = (this.ticks || 0) + 1;
     if (this.xrayMode === 'names' && this.xray.poll()) this.needsRender = true;     // (a name badge changed)
     if (this.renderFrame(dt, dt)) {
-      this.R.frames++;                                       // (the FPS counter: a frame drawn)
+      this.R.countFrame(now, this.ticks, this);      // (the FPS counter: frames drawn, not animation frames)
       if ((this.world || this.fellBack) && this.step('frame')) this.step('frame').end('frame');   // (the load's last step)
     }
     if (this.sounds && this.sounds.enabled) this.sounds.update(this.t || 0, this.camera, this.R.pb, this.fpClient);
@@ -1177,7 +1191,8 @@ export class View3D {
   /** the game's HUD over the first-person view (hud.js), clear of the viewer's own controls (the viewer's kill feed
    *  overlay is never on with the game's: setKillfeed / setHudPart) */
   drawHud(fpSample) {
-    const cv = this.hudCanvas, on = this.hudTarget(fpSample);
+    // (the player bar's HUD button hides it - the Display section's HUD parts keep their values)
+    const cv = this.hudCanvas, on = this.R.hudHidden ? null : this.hudTarget(fpSample);
     if (on && !this.hud.data) this.hud.load().then(ok => { if (ok) this.needsRender = true; });
     if (!on || !this.hud.data) { if (cv.width) { cv.width = 0; cv.height = 0; } return; }
     const dpr = this.renderer.getPixelRatio(), w = Math.round(this.w * dpr), h = Math.round(this.h * dpr);
@@ -1190,8 +1205,8 @@ export class View3D {
     this.hud.draw(g, w, h, this.t || 0, on.cl, on.messagesOnly ? null : { x: fpSample.x, y: fpSample.y, yaw: fpSample.yaw, pitch: fpSample.pitch,
       ads: this.viewmodel.zoomFrac() > 0.01 || this.viewmodel.overlayFrac() > 0 }, this.hudInsets, on.messagesOnly);
   }
-  /** the viewer's controls over the 3D canvas (rail, score, drawer, the playback bar) as the HUD's safe area: per
-   *  control the canvas edge it hugs, inset past it (device pixels) */
+  /** the viewer's controls over the 3D canvas (a panel opened over the view on a narrow window) as the HUD's safe
+   *  area: per control the canvas edge it hugs, inset past it (device pixels; scoresOverlay.js) */
   uiInsets(dpr) { return uiInsets(this.renderer.domElement, dpr); }
 
   /** a living teammate of client cl on the first-person camera's view axis within `range` units, not behind the
@@ -1218,10 +1233,10 @@ export class View3D {
     return !!best && !(col && col.blocked(e.x, e.y, e.z, best.x, best.y, best.z));
   }
 
-  /** the point the shadow map is centred on: what the orbit / follow camera looks at, else 600 units ahead */
+  /** the point the shadow map is centred on: what the follow camera looks at, else 600 units ahead */
   shadowCenter() {
     const m = this.cams.mode;
-    if (m === 'orbit' || m === 'follow') return this.cams.orbit.target;
+    if (m === 'follow') return this.cams.orbit.target;
     return this.camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(600).add(this.camera.position);
   }
 
@@ -1234,6 +1249,7 @@ export class View3D {
   }
 
   destroy() {
+    dropHint(this.camHint);
     this.destroyed = true;                  // (load() and its callbacks stop here)
     this.visible = false;
     this.offFocus();
