@@ -14,8 +14,9 @@
     right_foot: 'locRightFoot', left_leg_upper: 'locLeftLegUpper', left_leg_lower: 'locLeftLegLower', left_foot: 'locLeftFoot', none: 'locNone' };
 
   let hudPromise = null;
-  /** hud.json (the weapon files' numbers), once */
-  C2.loadHudData = () => (hudPromise = hudPromise || fetch('maps3d/_hud/hud.json').then(r => (r.ok ? r.json() : null)).catch(() => null));
+  /** hud.json (the weapon files' numbers), once -> object or null (a failed download: asked for again at the next call) */
+  C2.loadHudData = () => (hudPromise = hudPromise || fetch('maps3d/_hud/hud.json').then(r => (r.ok ? r.json() : null)).catch(() => null)
+    .then(d => { if (!d) hudPromise = null; return d; }));
 
   /** the damage of weapon stats st at distance dist (units) to hit location loc (Bullet_Fire_Extended) */
   function damageAt(st, dist, loc) {
@@ -49,9 +50,18 @@
     const touch = n => { if (n && n !== 'none' && h.weapons[n] && !used.has(n)) used.set(n, { name: n, kills: 0, hs: 0, dist: 0, nDist: 0, holders: new Set() }); return used.get(n); };
     // a weapon index at time t -> its name (the weapon list of config string 7 then, as Match.weaponName)
     const nameOf = (i, t) => { let list = null; for (const w of d.weaponLists || []) { if (w.t <= t) list = w.list; else break; } return i && list && i <= list.length ? list[i - 1] : null; };
+    // (each index once per weapon list: after a map change the same index can be another weapon)
+    const lists = d.weaponLists || [];
     for (const [cl, P] of Object.entries(d.positions)) {
-      const seen = new Set(P.weapon);
-      for (const wi of seen) { const n = nameOf(wi, P.t[P.t.length - 1]); const u = touch(n); if (u && +cl < 64) u.holders.add(+cl); }
+      const seen = new Set();
+      for (let i = 0, l = 0; i < P.t.length; i++) {
+        while (l + 1 < lists.length && lists[l + 1].t <= P.t[i]) l++;
+        const key = l * 1024 + P.weapon[i];
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const u = touch(nameOf(P.weapon[i], P.t[i]));
+        if (u && +cl < 64) u.holders.add(+cl);
+      }
     }
     for (const k of d.kills) {
       if (!C2.build.kdRule(k).credit || k.phase !== 'live') continue;

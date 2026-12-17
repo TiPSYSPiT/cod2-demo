@@ -1,14 +1,18 @@
 /* Camera modes of the 3D view (world Z up), in the order the Cam button and C cycle them (defaults.js CAMERA_MODES):
  *   fp      - POV: first person, the selected player's eye with their view angles
  *   follow  - a camera that travels with the selected player (drag to turn around them, wheel: distance)
- *   free    - fly: drag to look, W A S D move, R / F (or Q / E) up / down, Shift fast, wheel = speed
+ *   free    - fly: drag to look, W A S D move, R / F (or Q / E) up / down, Shift fast, wheel = speed; two fingers: spread
+ *             them to fly forward, pinch to fly back
  * (the Orbit camera of before is gone, as in cod4-demo: the overview is the free camera's) */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { forward } from './actors.js';
 import { FP_FOV } from './viewmodel.js';
 
+export const FREE_FOV = 60;             // the free and the follow camera (degrees, vertical)
+
 const DAMPING = 0.12;                // the follow camera's damping per 60 Hz frame
+const PINCH_FLY = 0.004;             // seconds of flight per pixel of a two-finger spread
 const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyR', 'KeyF', 'ShiftLeft', 'ShiftRight']);
 
 export class Cameras {
@@ -59,7 +63,7 @@ export class Cameras {
     }
     if (mode === 'follow') this.followLast = null;
     this.fpLast = null;
-    this.camera.fov = mode === 'fp' ? FP_FOV : 60;
+    this.camera.fov = mode === 'fp' ? FP_FOV : FREE_FOV;
     this.camera.updateProjectionMatrix();
     this.onChange();
   }
@@ -87,19 +91,39 @@ export class Cameras {
   }
 
   bindFree() {
-    const el = this.dom;
+    const el = this.dom, fingers = new Map();
+    const spread = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a[0] - b[0], a[1] - b[1]); };
+    const look = (x, y) => { this.drag = { x, y, yaw: this.yaw, pitch: this.pitch }; };
     el.addEventListener('pointerdown', e => {
       if (this.mode !== 'free') return;
-      this.drag = { x: e.clientX, y: e.clientY, yaw: this.yaw, pitch: this.pitch };
       el.setPointerCapture(e.pointerId);
+      if (e.pointerType === 'touch') { fingers.set(e.pointerId, [e.clientX, e.clientY]); if (fingers.size > 1) { this.drag = null; return; } }
+      look(e.clientX, e.clientY);
     });
     el.addEventListener('pointermove', e => {
+      if (fingers.has(e.pointerId)) {
+        const d0 = fingers.size === 2 ? spread() : 0;
+        fingers.set(e.pointerId, [e.clientX, e.clientY]);
+        if (this.mode === 'free' && fingers.size === 2) {
+          this.camera.translateZ((d0 - spread()) * this.speed * PINCH_FLY);
+          this.onChange();
+          return;
+        }
+      }
       if (this.mode !== 'free' || !this.drag) return;
       this.yaw = this.drag.yaw - (e.clientX - this.drag.x) * 0.004;
       this.pitch = Math.max(-1.5, Math.min(1.5, this.drag.pitch - (e.clientY - this.drag.y) * 0.004));
       this.onChange();
     });
-    el.addEventListener('pointerup', () => { this.drag = null; });
+    // (a touch the browser takes over or a lost capture ends the drag too - cod4-demo's)
+    const lift = e => {
+      const pinched = fingers.delete(e.pointerId) && fingers.size === 1;
+      this.drag = null;
+      // (one finger left of two: it goes on looking around, from where it is)
+      if (pinched && this.mode === 'free') look(...fingers.values().next().value);
+    };
+    el.addEventListener('pointerup', lift);
+    el.addEventListener('pointercancel', lift);
     el.addEventListener('wheel', e => {
       if (this.mode !== 'free') return;
       e.preventDefault();
@@ -113,6 +137,8 @@ export class Cameras {
     this.unbindWindow = () => { window.removeEventListener('keyup', keyup); window.removeEventListener('blur', blur); };
   }
 
+  /** the free camera on its way: a move key held (Shift alone is none) */
+  get flying() { for (const k of this.keys) if (!k.startsWith('Shift')) return this.mode === 'free'; return false; }
   /** key handling of the free camera; true = the key was used (the app ignores it) */
   captureKey(e) {
     if (this.mode !== 'free' || !MOVE_KEYS.has(e.code)) return false;

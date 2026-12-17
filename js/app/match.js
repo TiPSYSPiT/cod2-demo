@@ -18,7 +18,6 @@ export class Match {
     this.players = new Map(d.players.map(p => [p.client, p]));
     // world rectangle: the map's exported top-down render (assets/maps/backgrounds.js, the BSP's
     // bounds) > the zPAM radar image > extent of positions. CoD2 has no compass map of its own.
-    this.mapEntry = C2.maps ? C2.maps.entry(m.map) : null;
     this.backgrounds = C2.maps && C2.maps.backgrounds ? C2.maps.backgrounds(m.map) : null;
     const toRect = c => ({ minX: Math.min(c[0], c[2]), maxX: Math.max(c[0], c[2]), minY: Math.min(c[1], c[3]), maxY: Math.max(c[1], c[3]) });
     let rect = null, rectSource = null, calibrated = false;
@@ -100,7 +99,7 @@ export class Match {
     const t0 = P.t[i];
     if (P.flags[i] & PF.DEAD) return null;
     const dl = this.deaths.get(cl);
-    if (dl) for (const k of dl) if (k.t > t0 && k.t <= t) return null;
+    if (dl) for (const k of dl) if (k.t >= t0 && k.t <= t) return null;      // (=: killed in the snapshot of his last sample)
     if (t0 < this.epochStart(t)) return null;
     const Q = this.drawn(cl);
     let x = Q.x[i], y = Q.y[i], z = Q.z[i], yaw = Q.yaw[i], pitch = Q.pitch[i], age = t - t0, lean = P.lean ? P.lean[i] : 0;
@@ -129,7 +128,7 @@ export class Match {
     const g = gr.g, S = g.segments, det = g.detonation;
     if (!S || !S.length || t < (g.launch != null ? g.launch : g.first) || t > (det ? det.t : g.last + 50)) return null;
     let k = S.length - 1;
-    while (k > 0 && S[k][0] > t) k--;
+    while (k > 0 && segmentStart(S[k]) > t) k--;
     const sg = S[k], dt = Math.max(0, (t - sg[0]) / 1000);
     if (sg[1] === 5) { out[0] = sg[2] + sg[5] * dt; out[1] = sg[3] + sg[6] * dt; out[2] = sg[4] + sg[7] * dt - 0.5 * CFG.GRAVITY * dt * dt; }
     else { out[0] = sg[2]; out[1] = sg[3]; out[2] = sg[4]; }
@@ -150,16 +149,15 @@ export class Match {
     const P = this.d.positions[cl];
     if (!P || !P.t.length) return null;
     const ep = this.epochStart(t), i = upperBound(P.t, t) - 1;
-    // (the rows while dead are walked back once: the last answer per client is kept)
+    // (the rows while dead are walked back once: the last answer per client is kept - no new sample every frame)
     const C = this.seenCache || (this.seenCache = new Map()), c = C.get(cl);
+    if (c && c.i === i && c.ep === ep) return c.s;
     let j;
-    if (c && c.i === i && c.ep === ep) j = c.j;
-    else {
-      for (j = i; j >= 0 && P.t[j] >= ep && (P.flags[j] & PF.DEAD); j--);
-      if (j >= 0 && P.t[j] < ep) j = -1;
-      C.set(cl, { i, ep, j });
-    }
-    return j < 0 ? null : this.sampleNow(cl, P.t[j]);
+    for (j = i; j >= 0 && P.t[j] >= ep && (P.flags[j] & PF.DEAD); j--);
+    if (j >= 0 && P.t[j] < ep) j = -1;
+    const held = j < 0 ? null : this.sampleNow(cl, P.t[j]);
+    C.set(cl, { i, ep, s: held });
+    return held;
   }
 
   /** client cl on a mounted MG around t (PLAN.md step 85) -> {turret: the DemoData.turrets entry, t0, t1: the use's
@@ -346,6 +344,10 @@ export function evalTrajectory(s, t, out = new Array(6)) {
   return out;
 }
 
+/** when a grenade's trajectory segment begins: its own time (a launch, a bounce: trTime) - but lying still it has none of
+ *  the demo's (trTime 0: long before the recording): the snapshot it was first seen in (s[18]) */
+const segmentStart = s => (s[1] === 5 || s[18] == null ? s[0] : s[18]);
+
 /** the trajectory of an entity's list that holds at t: the last one seen by then (s[18]), else the first */
 export function trajectoryAt(segs, t) {
   for (let i = segs.length - 1; i > 0; i--) if (segs[i][18] <= t) return segs[i];
@@ -392,8 +394,9 @@ function prepareGrenade(g) {
   const G = CFG.GRAVITY;
   for (let s = 0; s < g.segments.length; s++) {
     const [trTime, trType, bx, by, bz, vx, vy, vz] = g.segments[s];
-    const from = Math.max(trTime, s === 0 ? (g.launch != null ? g.launch : g.first) : trTime);
-    const to = s + 1 < g.segments.length ? g.segments[s + 1][0] : end;
+    const begins = segmentStart(g.segments[s]);
+    const from = Math.max(begins, s === 0 ? (g.launch != null ? g.launch : g.first) : begins);
+    const to = s + 1 < g.segments.length ? segmentStart(g.segments[s + 1]) : end;
     for (let t = from; t <= to; t += 40) {
       const dt = (t - trTime) / 1000;
       if (trType === 5) pts.push([t, bx + vx * dt, by + vy * dt, bz + vz * dt - 0.5 * G * dt * dt]);

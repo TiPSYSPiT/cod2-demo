@@ -20,23 +20,22 @@ C2.define('build', function (C2) {
    * on the page it was a second of the 3D view's first frame. -> {x, y, z, yaw, pitch} (Float32Array) or null when
    * nothing is smoothed. The raw arrays stay as they are (kills, statistics, heatmaps). */
   /* When each sample's legs / torso animation started (the value incl. the restart bit changed) - the 3D players'
-   * crossfades (actors.js startsOf). Per sample: its animation's start, the one it replaced (value, start; -1: none),
-   * <k>From: the sample the value started at (the chain of crossfades walks back from it), <k>Fresh: 1 when nothing
+   * crossfades (actors.js startsOf). Per sample: its animation's start, <k>From: the sample the value started at (the chain of crossfades walks back from it), <k>Fresh: 1 when nothing
    * came before it (the first sample, after a gap); dist: the distance walked up to each sample (horizontal, along the
    * samples as drawn - Q; a gap adds nothing), which the moving animations advance by. Built here, in the analysis (the
    * worker): on the page it was ~55 ms of the 3D view's first frame (PLAN.md step 104). */
   function animStarts(P, Q) {
     const n = P ? P.t.length : 0, s = {};
     for (const k of ['legs', 'torso']) {
-      const start = new Int32Array(n), prev = new Int32Array(n).fill(-1), prevStart = new Int32Array(n), V = P ? P[k] : null;
+      const start = new Int32Array(n), V = P ? P[k] : null;
       const from = new Int32Array(n), fresh = new Uint8Array(n);
       for (let i = 0; i < n; i++) {
         const gap = i === 0 || P.t[i] - P.t[i - 1] > 1000 || !V;        // (no animation field: nothing to fade)
         if (gap) { start[i] = P.t[i]; from[i] = i; fresh[i] = 1; continue; }
-        if (V[i] !== V[i - 1]) { start[i] = P.t[i]; prev[i] = V[i - 1]; prevStart[i] = start[i - 1]; from[i] = i; }
-        else { start[i] = start[i - 1]; prev[i] = prev[i - 1]; prevStart[i] = prevStart[i - 1]; from[i] = from[i - 1]; fresh[i] = fresh[i - 1]; }
+        if (V[i] !== V[i - 1]) { start[i] = P.t[i]; from[i] = i; }
+        else { start[i] = start[i - 1]; from[i] = from[i - 1]; fresh[i] = fresh[i - 1]; }
       }
-      s[k] = start; s[k + 'Prev'] = prev; s[k + 'PrevStart'] = prevStart; s[k + 'From'] = from; s[k + 'Fresh'] = fresh;
+      s[k] = start; s[k + 'From'] = from; s[k + 'Fresh'] = fresh;
     }
     const dist = new Float64Array(n);
     for (let i = 1; i < n; i++) {
@@ -47,6 +46,7 @@ C2.define('build', function (C2) {
     return s;
   }
 
+  const MAP_LOAD_MS = 120000;        // between two sections of a recording: longer is another clock
   const DRAWN_K = 3, DRAWN_GAP_MS = 100, DRAWN_JUMP2 = 64 * 64;
   const dAngle = (a, b) => ((b - a + 540) % 360) - 180;
   function drawnTrack(P) {
@@ -89,24 +89,6 @@ C2.define('build', function (C2) {
     return { x: lin(X, false), y: lin(Y, false), z: lin(Z, false), yaw: lin(P.yaw, true), pitch: lin(P.pitch, true) };
   }
 
-  function csCategory(i) {
-    const C = K.CS;
-    const single = { 0: 'serverinfo', 1: 'systeminfo', 2: 'game version', 3: 'music', 5: 'team score',
-      6: 'team score', 7: 'weapon list', 8: 'items', 12: 'fog', 13: 'level start time', 14: 'vote time',
-      15: 'vote string', 16: 'vote yes', 17: 'vote no' };
-    if (single[i]) return single[i];
-    if (i >= C.DVAR_NAMES && i < C.DVAR_VALUES) return 'dvar name';
-    if (i >= C.DVAR_VALUES && i < C.MODELS) return 'dvar value';
-    if (i >= C.MODELS && i < C.SOUNDS) return 'model';
-    if (i >= C.SOUNDS && i < C.EFFECTS) return 'sound';
-    if (i >= C.EFFECTS && i < C.SHELLSHOCKS) return 'effect';
-    if (i >= C.SHELLSHOCKS && i < C.SCRIPT_MENUS) return 'shellshock';
-    if (i >= C.SCRIPT_MENUS && i < C.LOCALIZED) return 'script menu';
-    if (i >= C.LOCALIZED && i < C.MATERIALS) return 'localized string';
-    if (i >= C.MATERIALS) return 'material';
-    return 'other';
-  }
-
   const pad2 = n => String(n).padStart(2, '0');
   function localStamp(dt) {
     return dt.getFullYear() + pad2(dt.getMonth() + 1) + pad2(dt.getDate()) + pad2(dt.getHours()) + pad2(dt.getMinutes()) + pad2(dt.getSeconds());
@@ -123,7 +105,23 @@ C2.define('build', function (C2) {
 
   /** opts: {animStarts: the 3D players' animation starts too (animStarts) - when the demo opens in 3D} */
   function analyzeDemo(bytes, fileInfo, onProgress, onMap, opts = {}) {
-    const { collector: col, visitor } = C2.collect.createCollector();
+    // every map load sends a gamestate: from there on the recording has another map or match, with other players in the
+    // slots, scores from 0 and its own clock. Each section has its own collector; the longest one is analysed
+    const issues = [], sections = [];
+    let sec = null;
+    const open = () => { sec = C2.collect.createCollector(issues); sections.push(sec); };
+    open();
+    const visitor = {
+      onGamestate(gs) {
+        if (sec.collector.firstTime === null && sec.collector.gamestate) sections.pop();      // (loaded again before any snapshot)
+        if (sec.collector.gamestate || sec.collector.firstTime !== null) open();
+        sec.visitor.onGamestate(gs);
+      },
+      onConfigstring(u) { sec.visitor.onConfigstring(u); },
+      onServerCommand(c) { sec.visitor.onServerCommand(c); },
+      onSnapshot(s) { sec.visitor.onSnapshot(s); },
+      onIssue(i) { sec.visitor.onIssue(i); }
+    };
     // the map's name as soon as the first gamestate is read (the viewer fetches its 3D data meanwhile)
     if (onMap) {
       const onGamestate = visitor.onGamestate;
@@ -140,14 +138,26 @@ C2.define('build', function (C2) {
       if (err instanceof C2.demo.DemoError) throw err;
       fatal = err;                                  // keep what was read so far
     }
-    if (col.firstTime === null) {
+    const read = sections.map(s => s.collector).filter(c => c.firstTime !== null);
+    if (!read.length) {
       if (fatal) throw fatal;
       throw new C2.demo.DemoError('The demo contains no readable snapshot.');
     }
-    return build(col, summary, fatal, fileInfo || {}, opts || {});
+    // the sections on the recording's time line (a map load that takes a minute, or a clock set back: the next one starts
+    // where the last one ends)
+    const parts = [];
+    let end = 0, last = null;
+    for (const c of read) {
+      const gap = last != null ? c.firstTime - last : 0, start = end + (gap > 0 && gap < MAP_LOAD_MS ? gap : 0);
+      parts.push({ loaded: end, start, end: start + c.lastTime - c.firstTime, map: parseInfostring((c.gamestate ? c.gamestate.configstrings : c.cs).get(K.CS.SERVERINFO) || '').mapname || '' });
+      end = start + c.lastTime - c.firstTime; last = c.lastTime;
+    }
+    let main = 0;
+    parts.forEach((p, i) => { if (p.end - p.start > parts[main].end - parts[main].start) main = i; });
+    return build(read[main], summary, fatal, fileInfo || {}, opts || {}, { parts, main });
   }
 
-  function build(col, summary, fatal, fileInfo, opts) {
+  function build(col, summary, fatal, fileInfo, opts, { parts, main }) {
     const t0 = col.firstTime;
     const endTime = col.lastTime - t0;
     const rel = t => (t == null ? null : Math.max(0, Math.min(t - t0, endTime)));
@@ -158,18 +168,9 @@ C2.define('build', function (C2) {
     if (summary && summary.stats.snapshotsDropped) warnings.push(summary.stats.snapshotsDropped + ' snapshot(s) could not be decoded (delta reference missing in the file) and were skipped.');
     if (col.issues.length) warnings.push(col.issues.length + ' part(s) of the demo could not be read (see Match details → Events / console): ' + col.issues[0].text);
 
-    // map loads: a gamestate starts a section with its own config strings (a map change in the recording)
-    const gsList = col.gamestates.length ? col.gamestates : [{ t: null, configstrings: col.csInitial || col.cs }];
-    const sections = gsList.map((g, i) => ({
-      start: g.t == null ? 0 : rel(g.t), configstrings: g.configstrings,
-      end: i + 1 < gsList.length ? (gsList[i + 1].t == null ? 0 : rel(gsList[i + 1].t)) : endTime
-    }));
-    let mainIdx = 0;
-    sections.forEach((s, i) => { if (s.end - s.start > sections[mainIdx].end - sections[mainIdx].start) mainIdx = i; });
-    const main = sections[mainIdx];
-    const csInit = main.configstrings;
+    const csInit = col.gamestate ? col.gamestate.configstrings : col.csInitial || col.cs;
     const cs = new Map(csInit);
-    for (const ch of col.csChanges) { const t = rel(ch.t || col.firstTime); if (t >= main.start && t < main.end) cs.set(ch.index, ch.value); }
+    for (const ch of col.csChanges) cs.set(ch.index, ch.value);
     const serverinfo = parseInfostring(cs.get(K.CS.SERVERINFO) || '');
     const serverinfoStart = parseInfostring(csInit.get(K.CS.SERVERINFO) || '');
     const systeminfo = parseInfostring(cs.get(K.CS.SYSTEMINFO) || '');
@@ -178,8 +179,7 @@ C2.define('build', function (C2) {
     // and a server may list "PPS42_mp" - the HUD's slots, the weapon panel and the labels look the files up by name
     const weaponList = s => splitList(s).map(n => n.toLowerCase());
     const weapons = weaponList(cs.get(K.CS.WEAPONS));
-    // (a later gamestate - a map change - carries the time of the last snapshot before it: its list holds after that)
-    const weaponLists = sections.map((s, i) => ({ t: i ? s.start + 1 : s.start, list: weaponList(s.configstrings.get(K.CS.WEAPONS)) }));
+    const weaponLists = [{ t: 0, list: weaponList(csInit.get(K.CS.WEAPONS)) }];
     for (const ch of col.csChanges) if (ch.index === K.CS.WEAPONS) weaponLists.push({ t: rel(ch.t || col.firstTime), list: weaponList(ch.value) });
     weaponLists.sort((a, b) => a.t - b.t);
     const weaponName = (i, t) => {
@@ -188,14 +188,19 @@ C2.define('build', function (C2) {
       for (const w of weaponLists) { if (w.t <= t) list = w.list; else break; }
       return i > 0 && i <= list.length ? list[i - 1] : null;
     };
-    const mapName = cfg => (parseInfostring(cfg.get(K.CS.SERVERINFO) || '').mapname || '');
-    const mapWindow = { start: main.start, end: main.end < endTime ? main.end : endTime + 1 };
+    const mapWindow = { start: 0, end: endTime + 1 };
+    // the recording's other sections (analyzeDemo; their times: on the recording's time line)
     const mapChanges = [];
-    for (let i = 1; i < sections.length; i++) {
-      const name = mapName(sections[i].configstrings);
-      if (name !== mapName(sections[i - 1].configstrings)) mapChanges.push({ t: sections[i].start, map: name });
+    const shown = ' Shown is the longest part, ' + fmtTime(parts[main].start) + ' - ' + fmtTime(parts[main].end) + ' of the recording.';
+    for (let i = 1; i < parts.length; i++) {
+      const p = parts[i];
+      if (p.map !== parts[i - 1].map) {
+        mapChanges.push({ t: p.loaded, map: p.map });
+        warnings.push('Map change at ' + fmtTime(p.loaded) + ': the recording continues on ' + (p.map || 'another map') + '. Only the main map is analysed.' + (main ? shown : ''));
+      } else {
+        warnings.push('The map was loaded again at ' + fmtTime(p.loaded) + ': the recording has another match or warm-up on the same map.' + shown);
+      }
     }
-    for (const mc of mapChanges) warnings.push('Map change at ' + fmtTime(mc.t) + ': the recording continues on ' + (mc.map || 'another map') + '. Only the main map is analysed.');
 
     // dvars announced by the server (names 142.., values 238..)
     const dvars = {};
@@ -211,30 +216,26 @@ C2.define('build', function (C2) {
     if (protocol != null && !PROTOCOLS[protocol]) warnings.push('Protocol ' + protocol + ' is unknown (known: 115-120). The netcode may differ - check the results.');
 
     const commands = col.commands.map(c => ({ t: rel(c.t || col.firstTime), seq: c.seq, text: c.text, d: c.d }));
-    const csOldByCmd = new Map();
-    {
-      const cur = new Map(csInit);
-      for (const c of commands) {
-        if (c.d.verb === 'd' && c.d.index != null) { csOldByCmd.set(c, cur.has(c.d.index) ? cur.get(c.d.index) : null); cur.set(c.d.index, c.d.value); }
-      }
-    }
     const csChanges = col.csChanges.map(ch => ({ t: rel(ch.t || col.firstTime), index: ch.index, old: ch.old, value: ch.value }));
 
     // teams (side swaps, A / B)
     const teams = C2.teams.analyzeTeams({ teamTimeline: col.teamTimeline.map(e => ({ t: rel(e.t), client: e.client, team: e.team })) }, 0, endTime);
     const names = col.names;
+    const shared = new Map();              // client -> the people who used his slot during the match (filled when the phases are known)
+    const spansText = u => u.spans.map(([a, b]) => fmtTime(a) + ' - ' + fmtTime(b)).join(', ');
+    const sharedName = cl => shared.get(cl).map(u => u.name).join(' ^7/ ');
     const povClient = col.gamestate ? col.gamestate.clientNum : null;
     const allClients = new Set([...names.keys(), ...teams.teamOf.keys()]);
     const playerName = cl => {
       if (cl === K.ENTITYNUM_WORLD) return 'World';
       if (cl == null) return 'n/a';
       if (cl >= 64) return 'Entity ' + cl;
+      if (shared.has(cl)) return stripColors(sharedName(cl));
       const n = names.get(cl);
       return n ? stripColors(n.name) : 'Client ' + cl;
     };
 
     // kills
-    const hits = col.hitsTaken.map(h => ({ t: rel(h.t), victim: h.victim, attacker: h.attacker, weapon: h.weapon }));
     const kills = col.kills.map((k, index) => {
       const t = rel(k.t);
       const isMod = (k.parm & 0x80) !== 0;
@@ -249,15 +250,10 @@ C2.define('build', function (C2) {
       const teamkill = !suicide && !world && !entityAttacker && (aSide === 1 || aSide === 2) && aSide === vSide;
       let wName = weapon != null ? weaponName(weapon, t) : null;
       let weaponHeuristic = false, weaponSource = weapon != null ? 'obituary' : null;
-      // a headshot / bash names the means of death, not the weapon. The weapon of the killer's last bullet
-      // hit on the victim when the hit event names one (EV_BULLET_HIT_CLIENT; the CoD2 / CoD2x demos here send
-      // weapon 0 - PLAN.md step 44), else the weapon he held (≈: on the 14 demos the same as the weapon of his
-      // last shot in 284 of 285 headshots, the other one has no shot sample)
+      // a headshot / bash names the means of death, not the weapon (nor does the hit's event): the weapon the killer held
+      // (≈: on the 14 demos the same as the weapon of his last shot in 284 of 285 headshots, the other one has no shot sample)
       if (mod === 'MOD_HEAD_SHOT' || mod === 'MOD_MELEE') {
-        let hit = null;
-        for (const h of hits) { if (h.t > t + 50) break; if (h.t >= t - 300 && h.attacker === k.attacker && h.victim === k.victim && h.weapon) hit = h; }
-        if (hit && mod === 'MOD_HEAD_SHOT') { wName = weaponName(hit.weapon, t); weaponSource = 'impact'; }
-        else if (k.attackerWeapon != null) { wName = weaponName(k.attackerWeapon, t); weaponHeuristic = true; weaponSource = 'held'; }
+        if (k.attackerWeapon != null) { wName = weaponName(k.attackerWeapon, t); weaponHeuristic = true; weaponSource = 'held'; }
         if (wName === 'none') { wName = null; weaponHeuristic = false; weaponSource = null; }
       }
       let label;
@@ -278,7 +274,6 @@ C2.define('build', function (C2) {
       };
       kill.nade = W.isFragGrenadeKill(kill);
       kill.bomb = W.isBombKill(kill);
-      kill.car = false;
       return kill;
     });
 
@@ -286,12 +281,22 @@ C2.define('build', function (C2) {
     // below (the player held at the site without a weapon; else the one who stood still the longest, ≈)
     const bombEvents = C2.events.bombEvents(commands);
     // rounds
-    const R = C2.rounds.analyzeRounds({ commands, csChanges, csInit, teams, kills, endTime, attackSide, isSD,
+    const R = C2.rounds.analyzeRounds({ commands, csChanges, csInit, teams, kills, endTime, attackSide, gametype, isSD,
       teamScores: col.teamScores.map(o => Object.assign({}, o, { t: rel(o.t) })),
       restarts: col.restarts.map(rel), bombEvents, hudTimers: col.hudTimers.map(h => ({ t: rel(h.t), type: h.type, left: h.end - h.t })) });
     const rounds = R.rounds;
     for (let i = 0; i < rounds.length; i++) for (const ki of rounds[i].kills) kills[ki].round = i;
     const phaseAt = t => C2.rounds.phaseAt(R.phases, t);
+    // a slot several people used (a substitute, a player taking the slot of one who left): everything counted by the
+    // slot is all of them together - both names are shown, with a warning
+    const slotEvents = col.slotEvents.map(s => ({ t: rel(s.t) - (s.t === col.firstTime ? 1 : 0), client: s.client, kind: s.kind }));
+    const live = R.phases.map((p, i) => [p.start, i + 1 < R.phases.length ? R.phases[i + 1].start : endTime + 1, p.phase]).filter(p => p[2] === 'live');
+    for (const [cl, users] of C2.teams.slotUsers({ slotEvents, nameHistory: col.nameHistory.map(h => ({ t: rel(h.t) - (h.t === col.firstTime ? 1 : 0), client: h.client, name: h.name })), byClient: teams.byClient, live, endTime })) {
+      if (users.length < 2) { names.set(cl, { name: users[0].name, clantag: '' }); continue; }      // (the others only watched, or came after the match)
+      shared.set(cl, users);
+      warnings.push('One player slot was used under ' + users.length + ' names, probably by different people: ' + users.map(u => stripColors(u.name).trim() + ' (' + spansText(u) + ')').join(', ') +
+        '. Their score, kills, deaths and damage are counted together.');
+    }
     for (const k of kills) k.phase = phaseAt(k.t);
     const noMatch = isSD && R.matchStart == null;
     if (noMatch) warnings.push('No match round in this demo (warm-up / ready-up only) - the scoreboard counts nothing.');
@@ -306,7 +311,7 @@ C2.define('build', function (C2) {
       halfInfo.offset = Math.max(0, off - R.halftimes.filter(h => h < firstRound.segStart + 1).length);
       halfInfo.firstPartial = (firstRound.number - 1) % R.winRule.mr !== 0;
       for (const r of rounds) r.half += halfInfo.offset;
-    }
+    } else if (firstRound && !R.winRule && R.initialScore.A + R.initialScore.B > 0) halfInfo.unknown = true;      // (no rule to count them by)
 
     // positions -> typed arrays (only the main map). zPAM's halftime / overtime moves players back to the
     // spawns in a straight line over a few snapshots (~15,000 u/s, PLAN.md step 45): the samples in flight
@@ -328,7 +333,7 @@ C2.define('build', function (C2) {
     const positions = {};
     for (const [cl, tr] of col.tracks) {
       const keep = [];
-      for (let i = 0; i < tr.t.length; i++) { const t = tr.t[i] - t0; if (t >= mapWindow.start && t < mapWindow.end) keep.push(i); }
+      for (let i = 0; i < tr.n; i++) { const t = tr.t[i] - t0; if (t >= mapWindow.start && t < mapWindow.end) keep.push(i); }
       if (!keep.length) continue;
       // (plain loops: TypedArray.from with a map function was a seventh of the whole parse)
       const n = keep.length;
@@ -416,15 +421,14 @@ C2.define('build', function (C2) {
     }
 
     const resolver = C2.events.nameResolver(col.nameHistory, names);
-    const events = C2.events.buildEvents({ commands, rounds, kills, slotEvents: col.slotEvents.map(s => ({ t: rel(s.t) - (s.t === col.firstTime ? 1 : 0), client: s.client, kind: s.kind })),
-      resolver, povClient, playerName, endTime, status: R.status, halftimes: R.halftimes, halftimeFromSound: false, phaseAt, bomb: R.bomb, attackSide });
+    const nameAt = (cl, t) => { let n = null; for (const h of col.nameHistory) if (h.client === cl && (n == null || rel(h.t) <= t)) n = h.name; return n != null ? n : 'Client ' + cl; };
+    const events = C2.events.buildEvents({ commands, nameAt, window: mapWindow, rounds, kills, slotEvents,
+      resolver, povClient, playerName, endTime, status: R.status, halftimes: R.halftimes, phaseAt, bomb: R.bomb, attackSide });
     const leftAt = new Map(), joinedAt = new Map();
     for (const e of events) {
-      if (e.type === 'left' && e.clients.length) leftAt.set(e.clients[0], e.t);
-      if (e.type === 'joined' && e.clients.length && !joinedAt.has(e.clients[0])) joinedAt.set(e.clients[0], e.t);
-      if (e.type === 'disconnected' && e.clients.length && e.t < endTime - 5000 && !leftAt.has(e.clients[0])) leftAt.set(e.clients[0], e.t);
+      if (e.type === 'left') leftAt.set(e.clients[0], e.t);
+      if (e.type === 'joined') { leftAt.delete(e.clients[0]); if (!joinedAt.has(e.clients[0])) joinedAt.set(e.clients[0], e.t); }
     }
-    for (const s of col.slotEvents) if (s.kind === 'connected' && leftAt.has(s.client) && rel(s.t) > leftAt.get(s.client)) leftAt.delete(s.client);
     // a player still in the game when the match ended did not leave early
     if (R.matchEnd != null) for (const [cl, t] of leftAt) if (t >= R.matchEnd) leftAt.delete(cl);
     const plants = new Map(), defuses = new Map();
@@ -452,11 +456,28 @@ C2.define('build', function (C2) {
     // sets every score to 0 - and on the main map)
     const boards = col.scoreboards.map(sb => ({ t: rel(sb.t), entries: sb.entries }));
     const lastEntry = new Map();
-    const nextRestart = R.matchEnd != null ? R.restarts.find(t => t > R.matchEnd) : undefined;
+    // (a match that was not decided: until the restart after its last round)
+    const lastRound = rounds.filter(r => r.kind === 'round').pop();
+    const overAt = R.matchEnd != null ? R.matchEnd : lastRound ? (lastRound.end != null ? lastRound.end : lastRound.segStart) : null;
+    const nextRestart = overAt != null ? R.restarts.find(t => t > overAt) : undefined;
     const boardUntil = Math.min(R.matchEnd != null ? R.matchEnd + 15000 : Infinity, nextRestart != null ? nextRestart - 1 : Infinity, mapWindow.end - 1);
     for (const sb of boards) {
       if (sb.t > boardUntil || (R.matchStart != null && sb.t < R.matchStart)) continue;
       for (const e of sb.entries) if (e.client != null) lastEntry.set(e.client, Object.assign({ t: sb.t }, e));
+    }
+    // (a shared slot: each one's last numbers added, as the kills and deaths are - unless the server counted on from the one before)
+    for (const [cl, users] of shared) {
+      const e = lastEntry.get(cl), sum = { score: 0, deaths: 0 };
+      let prev = null;
+      for (const [a, b] of users.flatMap(u => u.spans).sort((x, y) => x[0] - y[0])) {
+        const list = boards.filter(sb => sb.t >= Math.max(a, R.matchStart || 0) && sb.t < b && sb.t <= boardUntil).map(sb => sb.entries.find(x => x.client === cl)).filter(Boolean);
+        if (!list.length) continue;
+        const on = prev && (prev.score || prev.deaths) && list[0].score >= prev.score && list[0].deaths >= prev.deaths;
+        const now = list[list.length - 1];
+        for (const k of ['score', 'deaths']) sum[k] += now[k] - (on ? prev[k] : 0);
+        prev = now;
+      }
+      if (e) Object.assign(e, sum);
     }
 
     const byTeam = { A: [], B: [] };
@@ -473,8 +494,8 @@ C2.define('build', function (C2) {
         scoreboardDeaths: e ? e.deaths : null,
         // K and D: counted from the kill feed (the game's scoreboard has no kills); its deaths check D -
         // 'killfeed' without a scoreboard entry, 'killfeed+scoreboard' when they agree, else 'killfeed-differs'
-        statsSource: !e ? 'killfeed' : e.deaths === o.deaths ? 'killfeed+scoreboard' : 'killfeed-differs', scoreboardTime: e ? e.t : null, killsAfterScoreboard: 0, deathsAfterScoreboard: 0,
-        scoreboardSessions: 0, scoreIncomplete: false, ownKills: o.kills, ownDeaths: o.deaths,
+        statsSource: !e ? 'killfeed' : e.deaths === o.deaths ? 'killfeed+scoreboard' : 'killfeed-differs', scoreboardTime: e ? e.t : null,
+        ownKills: o.kills, ownDeaths: o.deaths,
         headshots: o.headshots || 0, headshotPct: o.kills ? (o.headshots || 0) / o.kills * 100 : null,
         plants: plants.get(cl) || 0, defuses: defuses.get(cl) || 0,
         teamkills: o.teamkills || 0, teamKilled: o.teamKilled || 0,
@@ -495,8 +516,8 @@ C2.define('build', function (C2) {
     const zpamKey = s => String(s || '').replace(/\^\^[0-9]{2}/g, '').replace(/\^./g, '')
       .replace(/^\s*\[-\]\s*/, '').replace(/^o {2}/, '').replace(/\s+/g, ' ').trim().toLowerCase();
     // The other columns of zPAM's scoreboard the same way (_menu_scoreboard.gsc, _player_stat.gsc): score (kills
-    // + 0.5 per assist ...), damage (the damage to enemies who survived it - counted when the enemy starts to heal;
-    // shown as hundreds of hp, "12.3" = 1230), grenade kills, plants, defuses - each player's last number per column.
+    // + 0.5 per assist ...), damage (points, not hp: 100 for a bolt-action hit, 50 for any other bullet on an
+    // enemy who survived it, counted when he starts to heal - watchPlayerDamageForStats; shown as "12.3" = 1230), grenade kills, plants, defuses - each player's last number per column.
     const zpamAssists = new Map();          // name key -> {value, t}
     const zpamStats = new Map();            // name key -> {score, damage, grenades, plants, defuses: {value, t}}
     const ZPAM_COLS = { scores: 'score', damages: 'damage', grenades: 'grenades', plants: 'plants', defuses: 'defuses' };
@@ -548,7 +569,7 @@ C2.define('build', function (C2) {
         const key = zpamKey(p.name), o = owner.get(key);
         if (zpamStats.has(key) && (!o || (o.team === 'spectator' && p.team !== 'spectator') || (o.team === p.team && p.kills > o.kills))) owner.set(key, p);
       }
-      // p.zpam: {score, damage (hp), grenades, plants, defuses, at (the newest value's time), approx (older than the
+      // p.zpam: {score, damage (zPAM's points), grenades, plants, defuses, at (the newest value's time), approx (older than the
       // last live kill: later changes are missing)}
       for (const [key, p] of owner) {
         const st = zpamStats.get(key), at = Math.max(...Object.values(st).map(x => x.t));
@@ -603,6 +624,18 @@ C2.define('build', function (C2) {
       const t = named.tags.get(p.client);
       if (t) { p.clan = t.tag; p.clanHeuristic = t.heuristic; }
     }
+    // a shared slot: both names from here on, and zPAM's numbers of each name added
+    for (const [cl, users] of shared) {
+      const p = players.find(x => x.client === cl);
+      if (!p) continue;
+      p.name = sharedName(cl); p.cleanName = stripColors(p.name).trim(); p.slotUsers = users.map(u => ({ name: stripColors(u.name).trim(), used: spansText(u) }));
+      const keys = users.map(u => zpamKey(u.name)), assists = keys.map(k => zpamAssists.get(k)).filter(Boolean), stats = keys.map(k => zpamStats.get(k)).filter(Boolean);
+      if (assists.length) Object.assign(p, { assists: assists.reduce((a, x) => a + x.value, 0), assistsSource: 'zpam', assistsAt: Math.max(...assists.map(x => x.t)), assistsApprox: true });
+      if (stats.length) {
+        p.zpam = { at: 0, approx: true };
+        for (const st of stats) for (const [k, x] of Object.entries(st)) { p.zpam[k] = (p.zpam[k] || 0) + x.value; p.zpam.at = Math.max(p.zpam.at, x.t); }
+      }
+    }
     // name: shown; nameSource: 'tag' (the players' clan tag), 'server', 'file', 'none'; nameInfo: the candidates
     const teamList = ['A', 'B'].map(key => {
       const tn = named.teams[key];
@@ -627,8 +660,6 @@ C2.define('build', function (C2) {
     }
 
     const chat = C2.events.buildChat({ commands, resolver, rounds, phaseAt });
-    const consoleLines = C2.events.buildConsole({ commands, resolver, rounds, gamestate: col.gamestate,
-      issues: col.issues.map(i => ({ t: 0, text: i.text })), csCategory, csOld: csOldByCmd, phaseAt });
 
     // grenades
     const grenades = [];
@@ -737,12 +768,10 @@ C2.define('build', function (C2) {
       cod2x: parseInt(systeminfo.g_cod2x != null ? systeminfo.g_cod2x : serverinfo.g_cod2x, 10) || 0,
       gameVersion: cs.get(K.CS.GAME_VERSION) || '',
       povClient, povName: povClient != null ? playerName(povClient) : null,
-      durationMs: endTime, firstServerTime: t0, recordDate,
+      durationMs: endTime, recordedMs: parts[parts.length - 1].end, firstServerTime: t0, recordDate,
       mapWindow: { start: mapWindow.start, end: Math.min(mapWindow.end, endTime) }, mapChanges,
-      minimap: null, fog: null, northYaw: 0,
       weapons, dvars, precachedModels, attackSide, attackSideHeuristic,
       sideNames: { axis: sideName(dvars.g_TeamName_Axis) || 'Axis', allies: sideName(dvars.g_TeamName_Allies) || 'Allies' },
-      scorelimit: null, timelimit: null,
       isSearchAndDestroy: isSD
     };
 
@@ -762,7 +791,7 @@ C2.define('build', function (C2) {
       meta, serverinfo, systeminfo, warnings, diagnostics,
       teams: teamList, players, rounds, initialScore: R.initialScore, halfInfo, halftimes: R.halftimes,
       phases: R.phases, match: { start: R.matchStart, end: R.matchEnd, endSource: R.matchEndSource, decided: R.matchDecided, winRule: R.winRule }, swaps: teams.swaps,
-      kills, events, chat, console: consoleLines,
+      kills, events, chat,
       // the game's scoreboard over time (the "b" updates): client -> {t, score, ping, deaths, status} (typed)
       scoreboardTrack: (() => {
         const tr = {};
@@ -1009,7 +1038,7 @@ C2.define('build', function (C2) {
         const init = {};
         for (const [i, v] of csInit) if (want(i)) init[i] = v;
         return { t0, ammo: flat(T.ammo), obj: flat(T.obj), hud: flat(T.hud),
-          cs: { init, changes: csChanges.filter(c => want(c.index) && c.t >= main.start && c.t < main.end).map(c => [c.t, c.index, c.value]) },
+          cs: { init, changes: csChanges.filter(c => want(c.index)).map(c => [c.t, c.index, c.value]) },
           dvars: commands.filter(c => c.d.verb === 'v').flatMap(c => c.d.dvars.map(([n, v]) => [c.t, n.toLowerCase(), v])),
           messages: commands.filter(c => c.d.verb === 'f' || c.d.verb === 'g').map(c => [c.t, c.d.verb, c.d.text]) };
       })(),
@@ -1039,6 +1068,13 @@ C2.define('build', function (C2) {
       for (const [t, team, f] of ev2) { const arr = out[team]; if (!arr.length || arr[arr.length - 1][1] !== f) arr.push([t, f]); }
       return out;
     })();
+    // every hit with its damage, the players' damage and ADR (hits.js)
+    C2.hits.analyze(data, {
+      flesh: col.fleshHits.map(h => ({ t: rel(h.t), shooter: h.shooter, x: h.x, y: h.y, z: h.z })).filter(h => onMainMap(h.t)),
+      client: col.hitsTaken.map(h => ({ t: rel(h.t), victim: h.victim, shooter: h.attacker, x: h.x, y: h.y, z: h.z })).filter(h => onMainMap(h.t)),
+      health: col.povStates.map(s => ({ t: rel(s.t), client: s.client, health: s.health }))
+    }, { sideAt: teams.rawSideAt, weaponName });
+    C2.events.addDamage(data, phaseAt);
     // opening duels, trades, multikills, clutches, zPAM's round report (combat.js)
     C2.combat.analyze(data);
     return data;
@@ -1053,5 +1089,5 @@ C2.define('build', function (C2) {
 
   C2.analyzeDemo = analyzeDemo;
   C2.animStarts = animStarts;
-  C2.build = { csCategory, protocolLabel, kdRule };
+  C2.build = { protocolLabel, kdRule };
 });

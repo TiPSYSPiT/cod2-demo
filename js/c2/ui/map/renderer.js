@@ -42,12 +42,22 @@
       this.dpr = 1;
       this.resize();
       if (!opts.noInput) {
-        this.resizeObs = new ResizeObserver(() => { this.resize(); if (this.onChange) this.onChange(); });
+        this.resizeObs = new ResizeObserver(() => {
+          // (drawn at once - onResize: a canvas with a new size is empty, and the page is shown right after this)
+          if (this.fits()) return;
+          this.resize();
+          if (this.onResize) this.onResize(); else if (this.onChange) this.onChange();
+        });
         this.resizeObs.observe(stage);
         this.bindInput();
       }
     }
 
+    /** the canvas has the stage's size already */
+    fits() {
+      const r = this.stage.getBoundingClientRect();
+      return this.w === Math.max(1, r.width) && this.h === Math.max(1, r.height) && this.dpr === (this.fixedDpr || Math.min(3, window.devicePixelRatio || 1));
+    }
     resize() {
       const r = this.stage.getBoundingClientRect();
       this.dpr = this.fixedDpr || Math.min(3, window.devicePixelRatio || 1);
@@ -78,10 +88,11 @@
 
     /** world -> css px: X = a*x + c*y + e, Y = b*x + d*y + f (canvas setTransform order) */
     matrix() {
-      const C = this.cam;
-      const key = this.scale + '|' + this.pan.x + '|' + this.pan.y + '|' + this.rot + '|' + this.w + '|' + this.h + '|' + C.yaw + '|' + C.tilt + '|' + C.zRef;
-      if (this.mKey === key) return this.m;
-      this.mKey = key;
+      const C = this.cam, K = this.mKey;
+      // (asked for some 35 times a frame: compared number by number)
+      if (K && K[0] === this.scale && K[1] === this.pan.x && K[2] === this.pan.y && K[3] === this.rot && K[4] === this.w && K[5] === this.h &&
+        K[6] === C.yaw && K[7] === C.tilt && K[8] === C.zRef) return this.m;
+      this.mKey = [this.scale, this.pan.x, this.pan.y, this.rot, this.w, this.h, C.yaw, C.tilt, C.zRef];
       return (this.m = this.computeMatrix());
     }
     /** inspecting: tilted or turned off the quarter turns */
@@ -132,7 +143,7 @@
       this.unbindWindow = null;
       if (this.resizeObs) this.resizeObs.disconnect();
       this.resizeObs = null;
-      this.onChange = null;
+      this.onChange = this.onResize = null;
     }
 
     bindInput() {
@@ -433,6 +444,26 @@
       }
       g.stroke();
       g.setLineDash([]);
+      g.globalAlpha = 1;
+    }
+
+    /** a path through the first n rows [t, x, y, z] of rows, then to head [x, y, z] (or null) - a grenade's flight so far: no
+     *  arrays made per frame (cod4-demo's, with the height of the tilted map) */
+    drawRows(rows, n, head, color, alpha, dash) {
+      if (n + (head ? 1 : 0) < 2) return;
+      const g = this.ctx, m = this.matrix(), kz = m.kz, zRef = this.cam.zRef;
+      g.globalAlpha = alpha;
+      g.strokeStyle = color;
+      g.lineWidth = 1.6;
+      if (dash) g.setLineDash(dash);
+      g.beginPath();
+      for (let i = 0; i < n; i++) {
+        const r = rows[i], X = m.a * r[1] + m.c * r[2] + m.e, Y = m.b * r[1] + m.d * r[2] + m.f - (kz ? kz * (r[3] - zRef) : 0);
+        if (i) g.lineTo(X, Y); else g.moveTo(X, Y);
+      }
+      if (head) g.lineTo(m.a * head[0] + m.c * head[1] + m.e, m.b * head[0] + m.d * head[1] + m.f - (kz ? kz * (head[2] - zRef) : 0));
+      g.stroke();
+      if (dash) g.setLineDash([]);
       g.globalAlpha = 1;
     }
 

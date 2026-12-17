@@ -26,19 +26,20 @@
  * The movement types and strafing of the legs animations come from playeranim.script (anims.json moveTypes,
  * cod2-assets' animtree.script_movetypes); an older export without them: from the animations' names.
  *
- * The state depends on its history, so it is simulated along the demo's samples in steps of at most 16 ms (with
- * checkpoints every CHECK samples): the same demo time always gives the same angles, also when seeking. */
+ * The state depends on its history, so it is simulated along the demo's samples in steps of at most 16 ms: the same demo
+ * time always gives the same angles, also when seeking. Playback goes on from the state at the last sample; a seek from the
+ * checkpoint before it (every CHECK samples, as plain numbers: States) - prepared for the whole demo while the browser is
+ * idle (prepare), else the life is simulated up to there. */
 import { upperBound } from '../app/match.js';
 
 const C2 = window.C2;
 const CFG = C2.mapConfig;
 const PF = C2.collect.PF;
 const SWING_SPEED = 0.2, PITCH_SPEED = 0.15, LEG_YAW_TOLERANCE = 40;   // bg_swingSpeed, BG_PlayerAngles
-const STEP_MS = 16, CHECK = 10, ANGLE_RATE = 0.36, OFFSET_RATE = 0.1;
+const STEP_MS = 16, CHECK = 30, ANGLE_RATE = 0.36, OFFSET_RATE = 0.1;
 const PRONE_TIME = 400, CROUCH_TIME = 200;                              // PLAYER_PRONE_TIME, PLAYER_CROUCH_TIME
 const MOVING = /walk|run|sprint|crawl|stumble/;
 const STRAFE = /_(left|right)(_loop)?(_pistol|_grenade)?$/;
-const MIN_SPEED = 40;                    // units/s: slower is standing (no legs direction; the fallback only)
 
 // the legs animation's movement (bits; from its movetypes): IDLE the idle / idlecr condition of BG_PlayerAngles, FW / BW
 // CoD2x's isMovingFW / isMovingBW, CROUCH / PRONE its BG_IsCrouchingAnim / BG_IsProneAnim (the stance transitions)
@@ -243,13 +244,43 @@ const fresh = () => ({ legs: 0, torso: 0, pitch: 0, legsYawing: 0, torsoYawing: 
   mt: 0, mvTime: 300, mvEnd: -Infinity, mvStart: new Float32Array(24), trType: 0, trStart: -Infinity,
   angles: new Float32Array(18), tag: new Float32Array(3), offset: new Float32Array(3),
   goal: { angles: new Float32Array(18), tag: new Float32Array(3), offset: new Float32Array(3), time: 0 } });
-const copy = s => copyInto(fresh(), s);
+const ZERO = fresh();
 /** state s into d (d's arrays kept) -> d */
 function copyInto(d, s) {
   d.legs = s.legs; d.torso = s.torso; d.pitch = s.pitch; d.legsYawing = s.legsYawing; d.torsoYawing = s.torsoYawing; d.pitching = s.pitching;
   d.time = s.time; d.mt = s.mt; d.mvTime = s.mvTime; d.mvEnd = s.mvEnd; d.mvStart.set(s.mvStart); d.trType = s.trType; d.trStart = s.trStart;
   d.angles.set(s.angles); d.tag.set(s.tag); d.offset.set(s.offset);
   return d;
+}
+
+/** the checkpoints of one player: the state at the start of every CHECK-th sample, one row of numbers each (an object per
+ *  state took ten times the memory: 115 MB in a 71 min demo). The single precision arrays of a state stay exact, its other
+ *  numbers are doubles */
+class States {
+  constructor(samples, cx) {
+    const rows = Math.floor(samples / CHECK) + 1;
+    this.has = new Uint8Array(rows);
+    this.w = cx ? 48 : 24;                 // (mvStart: CoD2x's blends only)
+    this.f = new Float32Array(rows * this.w);
+    this.d = new Float64Array(rows * 7);
+    this.k = new Uint32Array(rows);        // the three swing flags, trType, mt
+  }
+  save(i, s) {
+    const r = i / CHECK, f = this.f, d = this.d, a = r * this.w, b = r * 7;
+    f.set(s.angles, a); f.set(s.tag, a + 18); f.set(s.offset, a + 21);
+    if (this.w > 24) f.set(s.mvStart, a + 24);
+    d[b] = s.legs; d[b + 1] = s.torso; d[b + 2] = s.pitch; d[b + 3] = s.time; d[b + 4] = s.mvTime; d[b + 5] = s.mvEnd; d[b + 6] = s.trStart;
+    this.k[r] = s.legsYawing | s.torsoYawing << 1 | s.pitching << 2 | s.trType << 3 | s.mt << 6;      // (mt: 16 bits, trType: 0 - 4)
+    this.has[r] = 1;
+  }
+  load(i, s) {
+    const r = i / CHECK, f = this.f, d = this.d, a = r * this.w, b = r * 7, k = this.k[r];
+    for (let j = 0; j < 18; j++) s.angles[j] = f[a + j];
+    for (let j = 0; j < 3; j++) { s.tag[j] = f[a + 18 + j]; s.offset[j] = f[a + 21 + j]; }
+    if (this.w > 24) for (let j = 0; j < 24; j++) s.mvStart[j] = f[a + 24 + j];
+    s.legs = d[b]; s.torso = d[b + 1]; s.pitch = d[b + 2]; s.time = d[b + 3]; s.mvTime = d[b + 4]; s.mvEnd = d[b + 5]; s.trStart = d[b + 6];
+    s.legsYawing = k & 1; s.torsoYawing = k >> 1 & 1; s.pitching = k >> 2 & 1; s.trType = k >> 3 & 7; s.mt = k >>> 6;
+  }
 }
 
 /** a legs animation value -> its movement bits (M) - from anims.json moveTypes, else from its name */
@@ -312,20 +343,6 @@ export class Controllers {
     this.inp = {};                     // (input's result, reused: read before the next call)
   }
 
-  /** the legs' direction relative to the view (degrees) without the demo's movementYaw (older data): 0, or ±45 for
-   *  the diagonals, from the velocity */
-  moveDir(P, i, yaw) {
-    const j = i + 1 < P.t.length && P.t[i + 1] - P.t[i] <= CFG.GAP_MS ? i : i - 1;
-    if (j < 0 || j + 1 >= P.t.length) return 0;
-    const dt = (P.t[j + 1] - P.t[j]) / 1000, vx = P.x[j + 1] - P.x[j], vy = P.y[j + 1] - P.y[j];
-    if (!(dt > 0) || Math.hypot(vx, vy) / dt < MIN_SPEED) return 0;
-    const d = delta(Math.atan2(vy, vx) / D2R, yaw);
-    const ad = Math.abs(d);
-    if (ad <= 67.5) return Math.max(-45, Math.min(45, Math.round(d / 45) * 45));               // forward (diagonal)
-    if (ad >= 112.5) { const e = d - Math.sign(d) * 180; return Math.max(-45, Math.min(45, Math.round(e / 45) * 45)); }   // backward
-    return 0;                                                                                     // sideways: the strafe animation
-  }
-
   /** inputs of sample i of client cl (the view angles interpolated towards sample i + 1 at time t) */
   input(P, i, t) {
     const info = this.lib.animsInfo;
@@ -338,7 +355,7 @@ export class Controllers {
     }
     const fl = P.flags[i], o = this.inp, tv = P.torso ? P.torso[i] & 0x1ff : 0;
     o.yaw = yaw; o.pitch = pitch; o.lean = lean;
-    o.moveYaw = P.moveYaw ? P.moveYaw[i] : this.moveDir(P, i, yaw);
+    o.moveYaw = P.moveYaw[i];
     o.torsoPitch = P.torsoPitch ? P.torsoPitch[i] : 0; o.waistPitch = P.waistPitch ? P.waistPitch[i] : 0;
     o.crouch = !!(fl & PF.CROUCH); o.prone = !!(fl & PF.PRONE); o.firing = !!(fl & PF.FIRING);
     o.ads = !!(fl & PF.ADS); o.mantle = !!(fl & PF.MANTLE); o.turret = !!(fl & PF.TURRET);
@@ -368,8 +385,10 @@ export class Controllers {
     }
   }
 
-  start(P, i) {
-    const st = fresh(), inp = this.input(P, i, P.t[i]);
+  /** the state at the first sample of a life -> st */
+  start(P, i, st) {
+    copyInto(st, ZERO);
+    const inp = this.input(P, i, P.t[i]);
     st.legs = st.torso = norm360(inp.yaw);
     st.pitch = norm360(clamp(delta(inp.pitch, 0) * 0.6, -45, 45));
     step(st, inp, 0, P.t[i], this.cx, true);
@@ -383,29 +402,64 @@ export class Controllers {
     if (!P0 || !P0.legs || !this.lib.animsInfo) return null;
     const i = upperBound(P0.t, t) - 1;
     if (i < 0 || (P0.flags[i] & PF.DEAD)) return null;
-    let C = this.cache.get(cl);
-    // (the samples with the positions and view angles as drawn: Match.drawn)
-    const P = C ? C.P : (() => { const Q = this.M.drawn(cl); return Object.assign({}, P0, { x: Q.x, y: Q.y, yaw: Q.yaw, pitch: Q.pitch }); })();
-    if (!C) {
-      // per sample the latest restart at or before it; checkpoint sample index -> state at that sample
-      const R = new Int32Array(P.t.length);
-      for (let j = 1; j < R.length; j++) R[j] = this.restartsAt(P, j) ? j : R[j - 1];
-      // (work: the state run from a checkpoint, out: the result - both reused frame after frame)
-      this.cache.set(cl, C = { P, restart: R, states: new Map(), work: fresh(), out: { angles: null, tag: null, offset: null } });
+    const C = this.client(cl), P = C.P, r = C.restart[i], S = C.states, base = C.base;
+    // base: the state at the start of sample C.at - gone on from in the same life, else from a checkpoint or the life's start
+    let c = i - i % CHECK;
+    while (c > r && !S.has[c / CHECK]) c -= CHECK;
+    if (C.at < r || C.at > i || C.at < c) {
+      if (c > r) { S.load(c, base); C.at = c; } else { this.start(P, r, base); C.at = r; }
     }
-    const r = C.restart[i], S = C.states;
-    let k = i - ((i - r) % CHECK), st;
-    for (let c = k; c >= r; c -= CHECK) {
-      if (S.has(c)) { st = copyInto(C.work, S.get(c)); k = c; break; }
-    }
-    if (!st) { st = this.start(P, r); k = r; S.set(r, copy(st)); }
-    for (let j = k; j < i; j++) {
-      this.run(P, j, st, P.t[j], P.t[j + 1]);
-      if ((j + 1 - r) % CHECK === 0 && !S.has(j + 1)) S.set(j + 1, copy(st));
-    }
+    this.advance(C, base, C.at, i);
+    C.at = i;
+    const st = copyInto(C.work, base), o = C.out;
     this.run(P, i, st, P.t[i], t);
-    const o = C.out;
     o.angles = st.angles; o.tag = st.tag; o.offset = st.offset;
     return o;
+  }
+
+  /** state st from the start of sample a to the start of sample b, the checkpoints on the way kept */
+  advance(C, st, a, b) {
+    const P = C.P, S = C.states;
+    for (let j = a; j < b; j++) {
+      this.run(P, j, st, P.t[j], P.t[j + 1]);
+      if ((j + 1) % CHECK === 0 && !S.has[(j + 1) / CHECK]) S.save(j + 1, st);
+    }
+  }
+
+  /** what is kept per client (made at its first use) */
+  client(cl) {
+    let C = this.cache.get(cl);
+    if (C) return C;
+    // the samples with the positions and view angles as drawn (Match.drawn)
+    const Q = this.M.drawn(cl), P = Object.assign({}, this.M.d.positions[cl], { x: Q.x, y: Q.y, yaw: Q.yaw, pitch: Q.pitch });
+    // per sample the latest restart at or before it
+    const R = new Int32Array(P.t.length);
+    for (let j = 1; j < R.length; j++) R[j] = this.restartsAt(P, j) ? j : R[j - 1];
+    // (work: the state within the sample, out: the result - both reused frame after frame)
+    this.cache.set(cl, C = { P, restart: R, states: new States(P.t.length, this.cx), base: fresh(), at: -1, work: fresh(), out: { angles: null, tag: null, offset: null } });
+    return C;
+  }
+
+  /** the checkpoints of the whole demo ahead of the seeks, as long as more() says so (view3d.js: the browser's idle time)
+   *  -> true when all are there */
+  prepare(more) {
+    if (!this.lib.animsInfo) return false;
+    const A = this.ahead || (this.ahead = { list: Object.keys(this.M.d.positions).map(Number).filter(cl => this.M.d.positions[cl].legs), j: 0, st: fresh() });
+    while (A.list.length) {
+      const C = this.client(A.list[0]), R = C.restart, n = R.length;
+      while (A.j + 1 < n) {
+        if (!more()) return false;
+        // (a piece of at most CHECK samples of one life)
+        const a = A.j, b = Math.min(n - 1, a + CHECK);
+        if (R[a] === a) this.start(C.P, a, A.st);
+        let e = a;
+        while (e < b && R[e + 1] !== e + 1) e++;
+        this.advance(C, A.st, a, e);
+        A.j = e < b ? e + 1 : e;                  // (the next life starts there)
+      }
+      A.list.shift(); A.j = 0;
+    }
+    this.ahead = { list: [] };
+    return true;
   }
 }

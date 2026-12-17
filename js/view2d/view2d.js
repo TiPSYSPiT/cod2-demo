@@ -2,7 +2,7 @@
  * Match + Replay state (from cod4-demo3d). Renderer, heatmap, heat panel and video export are the
  * shared modules in js/c2/ui/map. */
 import { InfoHint, fadeHint, dropHint } from '../app/infoHint.js';
-import { loadImage } from '../app/retry.js';
+import { loadImage, fetchRetry } from '../app/retry.js';
 import { InspectLayer, LOOK_PRESETS, DEFAULT_LOOK } from './inspect.js';
 
 const C2 = window.C2;
@@ -17,6 +17,7 @@ const BG_KEY = 'cod2demo.background';
 const INSPECT_KEY = 'cod2demo.inspect', LOOK_KEY = 'cod2demo.inspect.look';
 const INSPECT_TILT = 55 * Math.PI / 180, INSPECT_YAW = -35 * Math.PI / 180;
 const ORBIT = { minTilt: 5 * Math.PI / 180, maxTilt: 80 * Math.PI / 180 };
+const DASH = [4, 3];                        // (the grenade paths' dash)
 const GPOS = [0, 0, 0];                     // (a grenade's place now: Match.grenadeAt's scratch)
 const HINT_FLAT = 'Wheel: zoom · drag: pan (the free camera) · double-click: reset · Q / E: rotate · C: camera';
 const HINT_INSPECT = HINT_FLAT + ' · right-drag / Shift + drag: orbit';
@@ -37,6 +38,7 @@ export class View2D {
     this.renderer = new C2.MapRenderer(this.stage, M.rect);
     this.renderer.setRotation(this.loadRotation());
     this.renderer.onChange = () => replay.invalidate();
+    this.renderer.onResize = () => { if (this.visible) replay.frame(replay.pb.t); else replay.invalidate(); };
     // the camera (the bar's Cam button, C - replay.js camMode): POV and Follow keep a player in the map's centre (centre); dragging
     // the map (mouse or one finger, the left button without Shift: right-drag and Shift + drag turn the Inspect view) is the free
     // camera - the mode becomes Free. Zooming keeps the mode (around the player)
@@ -59,7 +61,7 @@ export class View2D {
     this.heatUi = C2.mapHeat.create({ app, data: d, onChange: () => replay.invalidate() });
     // map tools (zoom, rotation) bottom right of the map; the heatmap is a section of the sidebar (main.js: panels)
     const tool = (name, title, label, fn) => el('button', { class: 'ib', title, 'aria-label': label, onclick: fn }, icon(name));
-    const tools = el('div', { class: 'map-tools glass' },
+    const tools = el('div', { class: 'map-tools glass', role: 'toolbar', 'aria-label': 'Map tools' },
       tool('plus', 'Zoom in', 'Zoom in', () => this.zoomBy(1.25)),
       tool('minus', 'Zoom out', 'Zoom out', () => this.zoomBy(1 / 1.25)),
       tool('rotl', 'Rotate 90° left (Q)', 'Rotate left', () => this.rotate(1)),
@@ -78,15 +80,6 @@ export class View2D {
     try { kind = localStorage.getItem(BG_KEY); } catch (err) { /* storage blocked */ }
     if (!kinds.some(([k]) => k === kind)) kind = kinds[0][0];
     this.setBackground(kind);
-    this.onKey = e => {
-      if (!this.visible || e.ctrlKey || e.metaKey || e.altKey) return;
-      const tag = (document.activeElement && document.activeElement.tagName) || '';
-      if (tag === 'INPUT' && document.activeElement.type !== 'checkbox' || tag === 'SELECT' || tag === 'TEXTAREA') return;
-      if (e.code === 'KeyQ') { e.preventDefault(); this.rotate(1); }
-      else if (e.code === 'KeyE') { e.preventDefault(); this.rotate(-1); }
-      else if (e.code === 'KeyL' && !e.shiftKey && this.inspect) { e.preventDefault(); this.setInspect(!this.inspectOn, true); }
-    };
-    window.addEventListener('keydown', this.onKey);
     this.stage.hidden = true;
     this.visible = false;
   }
@@ -119,11 +112,21 @@ export class View2D {
       : 'Background: top-down render of ' + bgs.key + ' from the BSP of the map (textures and lightmaps), aligned to world coordinates.');
   }
 
+  /** the view's own keys (main.js asks before its shortcuts - not while the match details are open); true = used */
+  capturesKeys(e) {
+    const act = e.code === 'KeyQ' ? () => this.rotate(1) : e.code === 'KeyE' ? () => this.rotate(-1)
+      : e.code === 'KeyL' && !e.shiftKey && this.inspect ? () => this.setInspect(!this.inspectOn, true) : null;
+    if (!act) return false;
+    e.preventDefault();
+    if (!e.repeat) act();
+    return true;
+  }
   show() { this.visible = true; this.stage.hidden = false; this.renderer.resize(); fadeHint(this.ctrlHint); }
-  hide() { this.visible = false; this.stage.hidden = true; if (this.heatUi.close) this.heatUi.close(); }
+  hide() { C2.mapExport.leave(this); this.visible = false; this.stage.hidden = true; }
   destroy() {
+    C2.mapExport.leave(this);
     dropHint(this.ctrlHint);
-    window.removeEventListener('keydown', this.onKey); this.renderer.dispose(); if (this.heatUi.close) this.heatUi.close();
+    this.renderer.dispose();
     this.stopCamAnim();
     if (this.inspect) this.inspect.dispose();
     this.stage.remove();
@@ -324,17 +327,18 @@ export class View2D {
       const det = gr.g.detonation;
       if (!det || t < det.t) {
         // the path's points so far (every 40 ms), then to the grenade's exact place now: no step at slow speeds
-        const shown = gr.pts.filter(p => p[0] <= t).map(p => [p[1], p[2], p[3]]);
-        const now = M.grenadeAt(gr, t, GPOS);
-        if (now && shown.length) shown.push([now[0], now[1], now[2]]);
-        R.drawPath(shown, gr.cfg.color, 0.85, [4, 3]);
-        const cur = shown[shown.length - 1];
-        if (cur) R.drawDot(cur[0], cur[1], gr.cfg.color, 1, 3, cur[2]);
+        const pts = gr.pts;
+        let n = 0;
+        while (n < pts.length && pts[n][0] <= t) n++;
+        const now = n ? M.grenadeAt(gr, t, GPOS) : null;
+        R.drawRows(pts, n, now, gr.cfg.color, 0.85, DASH);
+        if (now) R.drawDot(now[0], now[1], gr.cfg.color, 1, 3, now[2]);
+        else if (n) R.drawDot(pts[n - 1][1], pts[n - 1][2], gr.cfg.color, 1, 3, pts[n - 1][3]);
       } else {
         const age = t - det.t;
         const fadeStart = gr.cfg.duration - gr.cfg.fade;
         const alpha = age < fadeStart ? 1 : Math.max(0, 1 - (age - fadeStart) / gr.cfg.fade);
-        R.drawPath(gr.pts.map(p => [p[1], p[2], p[3]]), gr.cfg.color, 0.35 * alpha, [4, 3]);
+        R.drawRows(gr.pts, gr.pts.length, null, gr.cfg.color, 0.35 * alpha, DASH);
         R.drawCircle(det.x, det.y, gr.cfg.radius, gr.cfg.color, 0.95 * alpha, gr.g.kind === 'smoke' ? 0.35 : 0.22, det.z);
       }
     }
@@ -395,7 +399,7 @@ export class View2D {
     if (this.mapEnts === undefined) {
       this.mapEnts = null;
       const key = this.M.backgrounds && this.M.backgrounds.key;
-      if (key) fetch(C2.maps.IMAGE_DIR + key + '/entities.json').then(r => (r.ok ? r.json() : null))
+      if (key) fetchRetry(C2.maps.IMAGE_DIR + key + '/entities.json').then(r => (r.ok ? r.json() : null))
         .then(j => { this.mapEnts = j; this.R.invalidate(); }).catch(() => {});
       return;
     }
@@ -495,10 +499,11 @@ export class View2D {
     const RP = this.R, view = this;
     const state = {
       get d() { return RP.d; }, get scope() { return RP.scope; }, get pb() { return RP.pb; },
-      get base() { return RP.base; }, get timeline() { return RP.timeline; }, get renderer() { return view.renderer; }
+      get base() { return RP.base; }, get selection() { return RP.selection; }, get timeline() { return RP.timeline; }, get renderer() { return view.renderer; }
     };
     C2.mapExport.open({
-      state,
+      state, view,
+      on: fn => RP.on(fn),
       roundAtOrBefore: t => RP.match.roundAtOrBefore(t),
       drawFrame(renderer, t) {
         const keep = view.renderer;

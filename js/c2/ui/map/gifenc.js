@@ -175,12 +175,12 @@
     const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
     const worker = new Worker(url);
     setTimeout(() => URL.revokeObjectURL(url), 10000);
-    let pending = 0, waiters = [], doneResolve = null, failed = null;
+    let pending = 0, waiters = [], doneResolve = null, doneReject = null, failed = null;
     worker.onmessage = e => {
       if (e.data.type === 'frame') { pending--; const w = waiters; waiters = []; w.forEach(f => f()); }
       else if (e.data.type === 'done' && doneResolve) doneResolve(new Blob(e.data.parts, { type: 'image/gif' }));
     };
-    worker.onerror = e => { failed = new Error('GIF worker: ' + e.message); const w = waiters; waiters = []; w.forEach(f => f()); };
+    worker.onerror = e => { failed = new Error('GIF worker: ' + e.message); const w = waiters; waiters = []; w.forEach(f => f()); if (doneReject) doneReject(failed); };
     worker.postMessage({ type: 'start', width, height, delay: delayCs, colors: opts.colors || 256, dither: !!opts.dither });
     return {
       /** queue one frame (ImageData of width x height; delay in 1/100 s, optional); waits while more
@@ -194,11 +194,12 @@
       },
       async finish() {
         while (pending > 0) { await new Promise(r => waiters.push(r)); if (failed) throw failed; }
-        const blob = await new Promise(r => { doneResolve = r; worker.postMessage({ type: 'finish' }); });
+        if (failed) throw failed;
+        const blob = await new Promise((r, no) => { doneResolve = r; doneReject = no; worker.postMessage({ type: 'finish' }); });
         worker.terminate();
         return blob;
       },
-      cancel() { worker.terminate(); const w = waiters; waiters = []; failed = new Error('cancelled'); w.forEach(f => f()); }
+      cancel() { worker.terminate(); const w = waiters; waiters = []; failed = new Error('cancelled'); w.forEach(f => f()); if (doneReject) doneReject(failed); }
     };
   }
 

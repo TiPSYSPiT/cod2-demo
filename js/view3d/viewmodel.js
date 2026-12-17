@@ -69,7 +69,7 @@ class ViewModelLibrary extends CharacterLibrary {
           this.clips = new Map();
           return true;
         } catch (err) {
-          console.warn('first-person weapons not available:', err.message);
+          if (err.name !== 'AbortError') console.warn('first-person weapons not available:', err.message);
           return false;
         }
       })();
@@ -294,7 +294,6 @@ export class ViewModel {
     // the ejection port (the shell casings: fx.js)
     rig.brass = gb[G.bones.findIndex(b => b.name === 'tag_brass')] || null;
     group.userData.rig = rig;
-    group.userData.triangles = G.triangles + (H ? H.triangles : 0);
     rig.q = new Float32Array(4 * rig.bones.length); rig.p = new Float32Array(3 * rig.bones.length);
     rig.wq = new Float32Array(rig.bones.length); rig.wp = new Float32Array(rig.bones.length);
     this.root.add(group);
@@ -579,9 +578,6 @@ export class ViewModel {
     this.hud.add(group);
     this.scope = { group, quad, bars };
   }
-
-  /** triangles of the shown view model (stats) */
-  triangles() { return this.shown && this.current ? (this.current.userData.triangles || 0) : 0; }
 
   dispose() {
     this.root.traverse(o => { if (o.isSkinnedMesh) o.skeleton.dispose(); });

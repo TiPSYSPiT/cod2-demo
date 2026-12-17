@@ -28,7 +28,8 @@ export function uiInsets(canvas, dpr) {
 export class ScoresOverlay {
   constructor(parent) {
     this.canvas = document.createElement('canvas');
-    this.canvas.className = 'scores-layer';
+    this.canvas.className = 'scores-canvas';
+    this.canvas.setAttribute('aria-hidden', 'true');
     this.canvas.hidden = true;
     parent.append(this.canvas);
     this.hud = new Hud();
@@ -69,9 +70,9 @@ export class ScoresOverlay {
     cv.hidden = false;
     const dpr = window.devicePixelRatio || 1, r = cv.getBoundingClientRect();
     const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
-    // the watched player's row lit: the first-person player, else the selected one
-    const v = R.view, cl = v && v.fpClient != null ? v.fpClient : R.focus;
-    const t = R.pb.t;
+    // the watched player's row lit: the first-person player, else the selected one, else the demo's own view (cod4-demo's)
+    const t = R.pb.t, v = R.view;
+    const cl = v && v.fpClient != null ? v.fpClient : R.focus != null ? R.focus : R.match.followedAt(t);
     const now = performance.now();
     if (!this.insets || now - this.insetsAt > 500) { this.insets = uiInsets(cv, dpr); this.insetsAt = now; this.key = ''; }
     const key = w + 'x' + h + '|' + Math.floor(t) + '|' + cl;

@@ -79,7 +79,7 @@ export class Replay {
     this.hasChat = hasChat(d);
     this.setChat(CHAT_MODES.includes(this.session.chat) ? this.session.chat : 'original', false);
     // Damage (G): zPAM's damage log of the recording player listed at the view's right (damageTicker.js); a demo without the log
-    // (stock CoD2: no per-hit damage) - off, the button disabled. Kept for the visit; its module at the first G (ensureTicker)
+    // (stock CoD2) - off, the button disabled. Kept for the visit; its module at the first G (ensureTicker)
     this.ticker = null;
     this.hasHits = hasDamageLog(d);
     this.setDamage(this.session.damage === true, false);
@@ -171,7 +171,7 @@ export class Replay {
     this.speedPop = el('div', { class: 'speed-menu', role: 'menu', 'aria-label': 'Playback speed' }, this.speedBtns);
     this.speedPop.hidden = true;
     this.shownSpeed = null;
-    // Cam (C): POV (lit) / Follow / Free - the label names the mode. X-ray (the 3D view's X-Ray: off / player / player + name -
+    // Cam (C): POV (lit) / Follow / Free - the label names the mode. X-ray (the 3D view's X-Ray: off / players / players + names -
     // "XRay", "XRay 1", "XRay 2" - key X) and the HUD (key H): the state is the colour (lit = on, syncToggles), the tooltip says it
     this.camBtn = el('button', { type: 'button', class: 'pill tog cam-btn', 'aria-pressed': 'false', onclick: () => this.cycleCam() },
       el('span', { class: 'tog-l' }, 'POV'), el('kbd', null, 'C'));
@@ -203,7 +203,7 @@ export class Replay {
     // them: these drive those controls - syncSound)
     this.snd = {
       mute: el('button', { class: 'ib snd-mute', type: 'button', title: 'Mute (M)', 'aria-label': 'Mute', 'aria-pressed': 'false', onclick: () => this.toggleMute() }, icon('sound')),
-      vol: el('input', { type: 'range', class: 'snd-vol', min: '0', max: '1', step: '0.05', value: '0.3', 'aria-label': 'Volume', oninput: e => this.setVolume(Number(e.target.value)) }),
+      vol: el('input', { type: 'range', class: 'snd-vol', min: '0', max: '1', step: '0.05', value: String(DEFAULTS.sound.volume), 'aria-label': 'Volume', oninput: e => this.setVolume(Number(e.target.value)) }),
       val: el('span', { class: 'snd-val' }), key: null };
     // (the round buttons fit or not as the bar's width changes)
     if (window.ResizeObserver) { this.barObserver = new ResizeObserver(() => this.fitRoundBtns()); this.barObserver.observe(this.dom.controls); }
@@ -255,7 +255,7 @@ export class Replay {
         // the viewer's own (main.js, fps.js): not a layer of the map, but the one section of both views
         this.app.fps ? el('div', { class: 'grp' }, el('h4', null, 'Viewer'),
           C2.ui.switchRow('FPS counter', this.fpsBox = el('input', { type: 'checkbox', checked: this.app.fps.on || null, onchange: e => this.app.fps.set(e.target.checked, true) }),
-            { title: 'The frames per second the view draws and the time between them, top right (a paused view draws none: idle). Remembered for this browser session' })) : null) };
+            { title: 'The frames per second the view draws, the mean time between them and the longest gap between two frames, top right (a paused view draws none: idle). Remembered for this browser session' })) : null) };
   }
 
   setScope(i) {
@@ -444,7 +444,7 @@ export class Replay {
     }
   }
 
-  /** X-ray: the next of off / player / player + name - the 3D view's own setting (Display: X-Ray, key X; this visit) */
+  /** X-ray: the next of off / players / players + names - the 3D view's own setting (Display: X-Ray, key X; this visit) */
   cycleXray() {
     const v = this.views['3d'];
     if (!v || this.view !== v || !v.setXray) return;
@@ -683,10 +683,10 @@ export class Replay {
     });
   }
 
-  /** the kills and bomb events of the range in time order, with separators: each round, a warm-up phase outside every
+  /** the kills, the bomb events and the players joining / leaving (events.js joinsLeaves) of the range in time order, with separators: each round, a warm-up phase outside every
    *  round, each halftime (the side swaps). The separators are not entries (evItems holds only the entries); a round's
    *  separator jumps to its live start. The kills are rows of a table (time, attacker, weapon, victim), filtered by round,
-   *  player and headshots (buildFeedFilters, applyFeedFilter) - cod4-demo's kill feed column */
+   *  player, headshots and with or without the joins / leaves (buildFeedFilters, applyFeedFilter) - cod4-demo's kill feed column */
   buildFeed(range) {
     const d = this.d, box = this.dom.feed;
     clear(box);
@@ -698,7 +698,8 @@ export class Replay {
     this.feedSepList = [];              // every separator: {node, round, items (its entries)}
     const items = [];
     for (const k of d.kills) if (k.t >= range[0] && k.t <= range[1]) items.push({ t: k.t, kill: k });
-    for (const e of d.events) if ((e.type === 'bomb_planted' || e.type === 'bomb_defused') && e.t >= range[0] && e.t <= range[1]) items.push({ t: e.t, ev: e });
+    const shown = new Set(['bomb_planted', 'bomb_defused', 'joined', 'left']);
+    for (const e of d.events) if (shown.has(e.type) && e.t >= range[0] && e.t <= range[1]) items.push({ t: e.t, ev: e });
     items.sort((a, b) => a.t - b.t);
     const seps = this.separators(range);
     let si = 0, cur = null;
@@ -715,17 +716,21 @@ export class Replay {
       // the click: JUMP_BEFORE_MS (2 s) before the entry, and this entry the highlighted one until the playback passes it
       // (the highlight is otherwise the latest entry at or before the time - 2 s before, the one above it)
       const go = () => { this.feedTarget = i; this.pb.seek(it.t - CFG.JUMP_BEFORE_MS); };
-      const node = it.kill ? this.feedRow(it, ri, go) : el('div', { class: 'map-ev kf-bomb future', title: 'Jump to ' + jumpText(), onclick: go },
+      const join = it.ev && (it.ev.type === 'joined' || it.ev.type === 'left') ? it.ev : null;
+      const node = it.kill ? this.feedRow(it, ri, go) : join ? this.joinRow(it, ri, go) : el('div', { class: 'map-ev kf-bomb future', title: 'Jump to ' + jumpText(), onclick: go },
         el('span', { class: 'time' }, fmtTime(it.t - this.base)), el('span', { class: 'kf-what' }, it.ev.text));
       node.dataset.t = String(it.t);
       box.append(node);
-      const entry = { t: it.t, node, kill: it.kill || null, round: ri };
+      const entry = { t: it.t, node, kill: it.kill || null, join, round: ri };
       this.evItems.push(entry);
       if (cur) cur.items.push(entry);
     }
     while (si < seps.length) addSep(seps[si++]);
-    this.feedEmpty = el('div', { class: 'empty', hidden: !!items.length }, items.length ? 'No kill matches the filters.' : 'No kills or bomb events in this range.');
+    this.feedEmpty = el('div', { class: 'empty', hidden: !!items.length }, items.length ? 'No entry matches the filters.' : 'No kills or bomb events in this range.');
     box.append(this.feedEmpty);
+    // (the keyboard: one tab stop, the arrows from entry to entry; the box outlives the replay - the rows come from the page)
+    // (tabindex -1: Firefox makes a box that scrolls a tab stop of its own)
+    if (!box.keys) { box.tabIndex = -1; box.keys = C2.ui.rowKeys(box, '.map-ev, .feed-sep[data-round]'); }
     this.buildFeedFilters();
     this.applyFeedFilter();
     this.kfwFitted = false;
@@ -763,16 +768,24 @@ export class Replay {
       el('span', { class: 'time', title: r ? this.roundName(r) : null }, fmtTime(it.t - this.base)),
       el('span', { class: 'kf-att' }, att), el('span', { class: 'kf-w' }, slot), el('span', { class: 'kf-vic' }, victim, ...extra));
   }
+  /** a player joining / leaving, in the columns of the kills: time, then the text over the rest (the column is narrow: the whole text, the
+   *  round and a phase other than live in the tooltips) */
+  joinRow(it, ri, go) {
+    const r = ri >= 0 ? this.d.rounds[ri] : null, P = C2.ui.PHASES[it.ev.phase], phase = P && it.ev.phase !== 'live' ? P.label : '';
+    return el('div', { class: 'map-ev kf-join future', title: it.ev.text + ' – jump to ' + jumpText(), onclick: go },
+      el('span', { class: 'time', title: [r ? this.roundName(r) : '', phase].filter(Boolean).join(', ') || null }, fmtTime(it.t - this.base)),
+      el('span', { class: 'kf-what' }, C2.ui.joinNodes(this.app, it.ev)));
+  }
   roundName(r) { return r.kind === 'aftermatch' ? 'After the match' : 'Round ' + r.label.replace('*', '') + (r.kind === 'interrupted' ? ' (interrupted)' : ''); }
 
-  /** the feed's filters: the round, a player (attacker or victim), only headshots; kept over a new range where they still
+  /** the feed's filters: the round, a player (attacker or victim), only headshots, the joins / leaves (shown by default); kept over a new range where they still
    *  apply. Not remembered (they belong to the demo) */
   buildFeedFilters() {
     const F = this.dom.filters;
     if (!F) return;
-    const d = this.d, prev = this.feedFilter || { round: -1, player: null, hs: false };
+    const d = this.d, prev = this.feedFilter || { round: -1, player: null, hs: false, joins: true };
     const rounds = this.feedSepList.filter(sp => sp.round != null).map(sp => sp.round);
-    this.feedFilter = { round: rounds.includes(prev.round) ? prev.round : -1, player: prev.player, hs: prev.hs };
+    this.feedFilter = { round: rounds.includes(prev.round) ? prev.round : -1, player: prev.player, hs: prev.hs, joins: prev.joins !== false };
     const roundSel = el('select', { class: 'ff-round', 'aria-label': 'Filter the kill feed by round', onchange: e => { this.feedFilter.round = Number(e.target.value); this.applyFeedFilter(); } },
       el('option', { value: '-1' }, 'All rounds'), rounds.map(k => el('option', { value: String(k) }, this.roundName(d.rounds[k]))));
     const playerSel = el('select', { class: 'ff-player', 'aria-label': 'Filter the kill feed by player', onchange: e => { this.feedFilter.player = e.target.value === '' ? null : Number(e.target.value); this.applyFeedFilter(); } },
@@ -786,14 +799,16 @@ export class Replay {
         return !rest.length ? null : this.noTeams() ? rest : el('optgroup', { label: 'Others' }, rest);
       })());
     const hsBtn = el('button', { type: 'button', class: 'chip-btn ff-hs', title: 'Only headshots', 'aria-pressed': 'false', onclick: () => { this.feedFilter.hs = !this.feedFilter.hs; this.applyFeedFilter(); } }, 'HS');
+    const jlBtn = el('button', { type: 'button', class: 'chip-btn ff-hs ff-jl', title: 'Players joining and leaving', 'aria-label': 'Show players joining and leaving', 'aria-pressed': 'true',
+      onclick: () => { this.feedFilter.joins = !this.feedFilter.joins; this.applyFeedFilter(); } }, '⇄');
     const reset = el('button', { type: 'button', class: 'ib x-btn ff-reset', title: 'Clear the filters', 'aria-label': 'Clear the filters',
-      onclick: () => { this.feedFilter = { round: -1, player: null, hs: false }; this.applyFeedFilter(); } }, icon('x', 's'));
+      onclick: () => { this.feedFilter = { round: -1, player: null, hs: false, joins: true }; this.applyFeedFilter(); } }, icon('x', 's'));
     roundSel.value = String(this.feedFilter.round);
     playerSel.value = this.feedFilter.player == null ? '' : String(this.feedFilter.player);
-    this.ff = { roundSel, playerSel, hsBtn, reset };
+    this.ff = { roundSel, playerSel, hsBtn, jlBtn, reset };
     // (a team renamed in the score pill: the player list's group labels follow - main.js refreshTeamNames emits 'teams')
     if (!this.offTeams) this.offTeams = this.on(what => { if (what === 'teams' && this.ff) for (const g of this.ff.playerSel.querySelectorAll('optgroup[data-team]')) g.label = this.app.teamName(g.dataset.team); });
-    F.replaceChildren(el('div', { class: 'ff-row' }, roundSel, playerSel, hsBtn, reset),
+    F.replaceChildren(el('div', { class: 'ff-row' }, roundSel, playerSel, hsBtn, jlBtn, reset),
       el('div', { class: 'kf-cols', 'aria-hidden': 'true' }, el('span', null, 'Time'), el('span', null, 'Attacker'), el('span', { class: 'c' }, 'Weapon'), el('span', null, 'Victim')));
   }
   /** no player is in a team (free-for-all): the 'spectator' side holds the players */
@@ -802,25 +817,29 @@ export class Replay {
   /** the filters applied: the entries that match shown, a separator where its round is chosen or one of its entries shows;
    *  the count in the column's header ("171 kills", "12 of 171 kills") */
   applyFeedFilter() {
-    const f = this.feedFilter || { round: -1, player: null, hs: false }, on = f.round >= 0 || f.player != null || f.hs;
+    const f = this.feedFilter || { round: -1, player: null, hs: false, joins: true }, on = f.round >= 0 || f.player != null || f.hs;
     let n = 0, all = 0, shown = 0;
     for (const it of this.evItems || []) {
       let ok = f.round < 0 || it.round === f.round;
-      if (ok && (f.player != null || f.hs)) ok = !!it.kill && (f.player == null || it.kill.attacker === f.player || it.kill.victim === f.player) && (!f.hs || !!it.kill.headshot);
+      if (ok && it.join) ok = f.joins !== false && !f.hs && (f.player == null || it.join.clients.includes(f.player));
+      else if (ok && (f.player != null || f.hs)) ok = !!it.kill && (f.player == null || it.kill.attacker === f.player || it.kill.victim === f.player) && (!f.hs || !!it.kill.headshot);
       it.node.hidden = !ok;
       if (it.kill) { all++; if (ok) n++; }
       if (ok) shown++;
     }
     for (const sp of this.feedSepList || []) sp.node.hidden = on && !(f.round >= 0 ? sp.round === f.round : sp.items.some(x => !x.node.hidden));
     if (this.feedEmpty && this.evItems.length) this.feedEmpty.hidden = shown > 0;
+    if (this.dom.feed.keys) this.dom.feed.keys();
     if (this.dom.count) setText(this.dom.count, on ? n + ' of ' + all + ' kills' : all + (all === 1 ? ' kill' : ' kills'));
     if (this.ff) {
       this.ff.roundSel.value = String(f.round);
       this.ff.playerSel.value = f.player == null ? '' : String(f.player);
       this.ff.hsBtn.setAttribute('aria-pressed', String(!!f.hs));
       this.ff.hsBtn.classList.toggle('on', !!f.hs);
-      this.ff.reset.classList.toggle('off', !on);
-      this.ff.reset.disabled = !on;
+      this.ff.jlBtn.setAttribute('aria-pressed', String(f.joins !== false));
+      this.ff.jlBtn.classList.toggle('on', f.joins !== false);
+      this.ff.reset.classList.toggle('off', !on && f.joins !== false);
+      this.ff.reset.disabled = !on && f.joins !== false;
     }
     const c = this.evCurrent >= 0 && this.evItems[this.evCurrent];
     if (c && !c.node.hidden) this.scrollFeedTo(c.node);
@@ -848,9 +867,11 @@ export class Replay {
       const rows = el('div', { class: 'rp-rows' });
       const card = el('div', { class: 'rp-card', style: { '--tc': color } },
         el('div', { class: 'th' },
+          key ? app.teamMark(key) : null,
           flag,
-          el('span', { class: 'rp-team-name', 'data-team-name': key || null, title: 'Click: show / hide the whole team',
-            onclick: () => setAll(ps.map(p => p.client), !ps.every(p => this.selected.has(p.client))) }, name),
+          el('span', { class: 'rp-team-name', 'data-team-name': key || null, role: 'button', tabindex: '0', title: 'Click: show / hide the whole team',
+            onclick: () => setAll(ps.map(p => p.client), !ps.every(p => this.selected.has(p.client))),
+            onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.target.click(); } } }, name),
           side, key ? score : null, alive),
         el('div', { class: 'rp-row rp-cols', 'aria-hidden': 'true' }, el('span'), el('span'), el('span', null, 'In hand'), el('span', { class: 'num' }, 'K'), el('span', { class: 'num' }, 'D'), el('span')),
         rows);
@@ -862,8 +883,9 @@ export class Replay {
       const ps = d.players.filter(p => p.team === t.key && withPos(p));
       if (ps.length) addCard(t.key, t.name, ps, app.teamColor(t.key));
     }
+    // (no teams - free-for-all: every player is on the 'spectator' side, and they are the players, not spectators)
     const specs = d.players.filter(p => p.team !== 'A' && p.team !== 'B' && withPos(p));
-    if (specs.length) addCard(null, 'Spectators', specs, app.teamColor('spectator'));
+    if (specs.length) addCard(null, this.noTeams() ? 'Players' : 'Spectators', specs, app.teamColor('spectator'));
   }
 
   playerRow(p, rows) {
@@ -874,7 +896,8 @@ export class Replay {
       onclick: e => { e.stopPropagation(); C2.mapStats.open(stats, p.client, this.statsCtx); } }, icon('chart', 's'));
     // talking in the voice chat (EF_TALK, sprites.js): a speaker beside the name
     const talk = el('span', { class: 'rp-talk', title: 'talking (voice chat)', hidden: true }, icon('sound', 's'));
-    const tr = el('div', { class: 'rp-row' + (p.isPov ? ' pov' : ''), title: p.cleanName + ' - click: select', onclick: () => this.setFocus(p.client),
+    const tr = el('div', { class: 'rp-row' + (p.isPov ? ' pov' : ''), title: p.cleanName + ' - click: select', tabindex: '0', role: 'button', onclick: () => this.setFocus(p.client),
+      onkeydown: e => { if (e.target === tr && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); this.setFocus(p.client); } },
       onmouseenter: () => this.setHover(p.client), onmouseleave: () => this.setHover(null) },
       eye,
       el('span', { class: 'rp-name' }, el('span', { class: 'rp-pname' }, p.cleanName),
@@ -895,8 +918,9 @@ export class Replay {
     const d = this.d, M = this.match;
     const r = M.roundAtOrBefore(t);
     const phase = C2.rounds.phaseAt(d.phases, t);
+    // (a demo without any round - free-for-all, a recording without round logic: "Match", not "Before the first round")
     setText(this.rp.title, r ? (r.kind === 'round' ? 'Round ' + r.label
-      : r.kind === 'interrupted' ? 'Round ' + r.label.replace('*', '') + ' (interrupted)' : 'Aftermatch') : 'Before the first round');
+      : r.kind === 'interrupted' ? 'Round ' + r.label.replace('*', '') + ' (interrupted)' : 'Aftermatch') : d.rounds.length ? 'Before the first round' : 'Match');
     let st;
     if (phase === 'halftime') st = 'Halftime';
     else if (phase === 'timeout') st = 'Timeout';
@@ -916,7 +940,6 @@ export class Replay {
       if (credit) { const o = kd.get(k.attacker) || { k: 0, d: 0 }; o.k++; kd.set(k.attacker, o); }
       if (death) { const o = kd.get(k.victim) || { k: 0, d: 0 }; o.d++; kd.set(k.victim, o); }
     }
-    this.deadNow = dead;
     const score = this.scoreNow = this.scoreAt(t);
     for (const c of this.rp.cards) {
       setText(c.score, String(score[c.key] != null ? score[c.key] : 0));
@@ -932,6 +955,7 @@ export class Replay {
         clear(c.alive);
         for (let i = 0; r && i < inRound.length; i++) c.alive.append(el('i', { class: i < nAlive ? null : 'off' }));
         c.alive.title = r ? aliveKey + ' alive' : '';
+        c.alive.setAttribute('aria-label', c.alive.title);
       }
     }
     for (const [cl, row] of this.rp.rows) {
@@ -1026,7 +1050,9 @@ export class Replay {
   /** keep a feed entry in view (centred when it left the box); positions relative to the box itself -
    *  offsetTop counts from the nearest positioned ancestor, which is not the feed */
   scrollFeedTo(n) {
-    const box = this.dom.feed, b = box.getBoundingClientRect(), r = n.getBoundingClientRect();
+    const box = this.dom.feed;
+    if (n.hidden || box.contains(document.activeElement)) return;      // (left out by the filters; the keyboard is in the list: it stays where it is)
+    const b = box.getBoundingClientRect(), r = n.getBoundingClientRect();
     if (r.top < b.top || r.bottom > b.bottom) box.scrollTop += (r.top - b.top) - (box.clientHeight - r.height) / 2;
   }
 
@@ -1040,7 +1066,8 @@ export class Replay {
     return out;
   }
 
-  destroy() {
+  /** next: the map of the demo opened instead (View3D.destroy) */
+  destroy(next = null) {
     if (this.barObserver) this.barObserver.disconnect();
     for (const w of this.soundWaits || []) clearInterval(w);
     this.speedMenu(false);
@@ -1052,6 +1079,6 @@ export class Replay {
     this.pb.onFrame = () => {};
     C2.mapStats.close();
     if (this.timeline && this.timeline.dispose) this.timeline.dispose();
-    for (const v of Object.values(this.views)) if (v.destroy) v.destroy();
+    for (const v of Object.values(this.views)) if (v.destroy) v.destroy(next);
   }
 }

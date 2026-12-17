@@ -60,10 +60,11 @@
   --tl-head: #ffffff;
   --tl-halo: rgba(255, 255, 255, .18);
   --tl-defuse: #5dd39e;
-  --tl-timeout: #7fb2ff;
-  /* hits (the damage list): a headshot, the hit that killed - cod4-demo's */
+  --tl-timeout: #7fb2ff;           /* a zPAM timeout on the timeline (a pause sign) */
+  /* hits (the damage list, the Hits tab): a hit, a headshot, the hit that killed - cod4-demo's */
+  --hit-blue: #4a8cff;
   --hit-yellow: #f5b72a;
-  --hit-red: #ff5a4a;              /* a zPAM timeout on the timeline (a pause sign) */
+  --hit-red: #ff5a4a;
   --tl-sel: rgba(255, 255, 255, .85);
 
   /* ---- type ---- */
@@ -103,6 +104,7 @@
   --z-bar: 16;
   --z-rail: 20;
   --z-pop: 21;
+  --z-linkstart: 30;                   /* a demo from a link: the start button over the whole view */
   --z-details: 40;
   --z-top: 50;                         /* the top bar */
   --z-drop: 70;
@@ -122,6 +124,8 @@ a, .link { color: var(--accent); cursor: pointer; text-decoration: underline; te
 .dim { color: var(--dim); }
 .mono { font-family: var(--mono); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.timeline canvas:focus-visible { outline-offset: -2px; border-radius: var(--r-s); }
+input.tog:focus-visible { outline-offset: 3px; }
 
 /* ---- icons and buttons ---- */
 .i { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; display: block; }
@@ -232,17 +236,14 @@ body.loaded .dropzone { display: none; }
 body.loaded.dragging .dropzone { display: flex; position: fixed; inset: calc(var(--top-h) + 20px) 20px 20px; width: auto; margin: 0; min-height: 0; z-index: var(--z-drop);
   background: rgba(11, 11, 12, .9); backdrop-filter: blur(6px); }
 .progress { width: min(560px, calc(100% - 32px)); margin: 60px auto; }
-.progress-label { margin-bottom: 10px; color: var(--muted); }
 /* a demo's load (js/app/loadSteps.js, PLAN.md step 112): its steps and times - in the progress area until the viewer
    is up, then over the view where the map hint sits (the start page's indicator's look: .boot-*) */
 .progress .boot-head { margin-bottom: 10px; }
-.progress .progress-label { margin: 0; }
 .progress .boot-steps { margin-top: 12px; font-size: var(--fs-xs); }
-.progress .progress-fill, .load-panel .progress-fill { width: 100%; transform-origin: 0 50%; transform: scaleX(0); transition: transform .2s ease; }
-.progress .progress-cancel { margin-top: 12px; }
+.progress-actions { margin-top: 14px; text-align: center; }
 /* (shown only after 150 ms - .show: a fast start never flashes it; faded out when done) */
 .load-panel { position: absolute; left: var(--gutter); bottom: var(--ov-b); z-index: var(--z-hint);
-  width: min(420px, calc(100% - 2 * var(--gutter))); padding: 10px 12px; font-size: var(--fs-xs); color: var(--muted);
+  width: min(400px, calc(100% - 2 * var(--gutter))); padding: 10px 12px; border-radius: var(--r-s); font-size: var(--fs-xs); color: var(--muted);
   visibility: hidden; pointer-events: none; }
 .load-panel.show { visibility: visible; animation: boot-in .2s ease both; }
 @keyframes boot-in { from { opacity: 0; } to { opacity: 1; } }
@@ -251,7 +252,9 @@ body.loaded.dragging .dropzone { display: flex; position: fixed; inset: calc(var
 .load-panel.out { animation: boot-out .3s ease both; }
 .boot-steps li.skip time { color: var(--dim); font-family: var(--sans); }
 .progress-bar { height: 4px; background: var(--switch-off); border-radius: 4px; overflow: hidden; }
-.progress-fill { height: 100%; width: 0; background: var(--text); border-radius: 4px; transition: width .1s; }
+/* (the bar is scaled, not resized, and the step's dot has no pulse: nothing that makes the page lay out or paint frame by
+   frame while it loads - PLAN.md step 112) */
+.progress-fill { height: 100%; width: 100%; background: var(--text); border-radius: 4px; transform-origin: 0 50%; transform: scaleX(0); transition: transform .2s ease; }
 /* the page's loading indicator in the drop zone (index.html: the inline boot script, PLAN.md step 112): the steps with
    their times, the total, a bar. The boot script shows it only after 150 ms - a fast load never flashes it; no fade-in:
    a CSS animation waiting on the page held Chrome's first paint back ~60 ms - and it fades out when the app is ready;
@@ -268,11 +271,8 @@ body.loaded.dragging .dropzone { display: flex; position: fixed; inset: calc(var
 .boot-total, .boot-steps time { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .boot-total { color: var(--muted); }
 .boot .progress-bar { margin-bottom: 10px; }
-/* (the bar by transform, the step's dot without a pulse: nothing that makes the page lay out or paint frame by frame while
-   it loads - PLAN.md step 112) */
-.boot .progress-fill { width: 100%; transform-origin: 0 50%; transform: scaleX(0); transition: transform .2s ease; }
 .boot-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 3px 20px; }
-.boot-steps li { display: flex; align-items: center; gap: 7px; color: var(--dim); white-space: nowrap; }
+.boot-steps li { display: flex; align-items: center; gap: 7px; color: var(--dim); white-space: nowrap; min-width: 0; }
 .boot-steps li::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--switch-off); }
 .boot-steps li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .boot-steps li.now { color: var(--text); }
@@ -291,9 +291,10 @@ body.loaded.dragging .dropzone { display: flex; position: fixed; inset: calc(var
 /* (a low window, or an error: under the text, in the flow - the box grows) */
 .boot.failed { position: static; transform: none; margin: 22px auto 0; }
 @media (max-height: 700px) { .boot { position: static; transform: none; margin: 22px auto 0; } }
-@media (max-width: 479px) { .boot-steps { grid-template-columns: 1fr; } }
-@media (prefers-reduced-motion: reduce) { .load-panel.show { animation: none; } .boot.out, .load-panel.out { animation: none; opacity: 0; } .boot .progress-fill, .progress .progress-fill, .load-panel .progress-fill { transition: none; } }
+@media (max-width: 599px) { .boot-steps { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: reduce) { .load-panel.show { animation: none; } .boot.out, .load-panel.out { animation: none; opacity: 0; } .progress-fill { transition: none; } }
 .banner { padding: 10px 14px; border-radius: var(--r-s); border: 1px solid; }
+.banner-error.banner-note { background: var(--raise); border-color: var(--line-2); color: var(--text); }   /* (not an error: a cancel) */
 .banner-error { margin: 16px auto; width: min(760px, calc(100% - 32px)); background: rgba(255, 107, 107, .1); border-color: rgba(255, 107, 107, .45); color: #ffd0d0; }
 .banner-warn { background: var(--warn-soft); border-color: var(--warn-line); color: #f6e2ae; }
 
@@ -333,11 +334,11 @@ body.loaded main { flex: 1; min-height: 0; }
 .score-team.a { color: var(--team-a); }
 .score-team.b { color: var(--team-b); }
 /* the team's name: click to rename it (overview.js) */
-.score-team-name { cursor: text; border-radius: 4px; }
+.score-team-name { cursor: text; border-radius: var(--r-xs); }
 .score-team-name:hover { text-decoration: underline dotted; text-underline-offset: 3px; }
 .score-team-name:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .score-team-input { width: 140px; font: inherit; color: inherit; background: transparent; border: 1px solid var(--line-2);
-  border-radius: 4px; padding: 0 4px; outline: none; }
+  border-radius: var(--r-xs); padding: 0 4px; outline: none; }
 .score-team-input:focus { border-color: var(--accent); }
 .score-num { font: 600 18px/1 var(--mono); letter-spacing: .02em; font-variant-numeric: tabular-nums; }
 .score-num i { font-style: normal; color: var(--dim); margin: 0 4px; }
@@ -373,7 +374,6 @@ body.loaded main { flex: 1; min-height: 0; }
 .side .rp-row { grid-template-columns: 16px minmax(0, 1fr) 46px 20px 20px 16px; gap: 4px; }
 .side .rp-cols span { white-space: nowrap; }
 .side .heat-panel { display: flex; flex-direction: column; }
-.side .hp-head { display: none; }
 .grp h4 { margin: 0; font-size: var(--fs-cap); font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
   display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .grp h4 span { color: var(--dim); font-weight: 500; letter-spacing: 0; text-transform: none; }
@@ -410,17 +410,18 @@ kbd { font: 500 var(--fs-xs) var(--mono); padding: 1px 6px; border-radius: 5px; 
 .toast > span { flex: 1; padding-top: 3px; }
 .toast.banner-warn { background: rgba(40, 33, 16, .86); }
 .toast .x-btn { color: inherit; }
+.toast .link-btn { padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
 .toast.banner-ok { background: var(--glass-2); border-color: var(--line-2); color: var(--text); }
 .toast { transition: opacity .6s ease; }
 .toast.toast-out { opacity: 0; pointer-events: none; }   /* (main.js fadeOut: the map change note after 5 s) */
 /* "Copy link" without clipboard access: the link to copy by hand */
 .share-row { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; padding-top: 3px; }
 .share-field { width: 100%; min-width: 0; padding: 5px 8px; border-radius: var(--r-xs); border: 1px solid var(--line-2); background: var(--well);
-  color: var(--text); font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: var(--fs-xs); }
+  color: var(--text); font-family: var(--mono); font-size: var(--fs-xs); }
 
 /* a demo from a link (main.js linkStart): the browsers start the sound only after a click - over the whole view */
 /* (a button does not stretch to its insets: the size too; the 3D view's own sound hint is this one's while it shows) */
-.link-start { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 30; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+.link-start { position: absolute; inset: 0; width: 100%; height: 100%; z-index: var(--z-linkstart); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
   border: 0; padding: 16px; background: rgba(7, 9, 12, .55); color: var(--muted); font: inherit; font-size: var(--fs-s); cursor: pointer; }
 .link-start-btn { display: inline-flex; align-items: center; gap: 9px; height: 44px; padding: 0 22px; border-radius: 999px; background: var(--text);
   color: var(--on-light); font-size: 15px; font-weight: 600; box-shadow: var(--shadow); transition: background-color var(--ease); }
@@ -431,7 +432,6 @@ kbd { font: 500 var(--fs-xs) var(--mono); padding: 1px 6px; border-radius: 5px; 
 .link-start small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: inherit; color: var(--text); opacity: .75; }
 /* a failed link: Try again / Open demo manually; the download's Cancel */
 .banner-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.progress-cancel { margin-top: 14px; }
 
 /* hints over a view: loading / warnings (infoHint.js), the controls hint (fades) */
 .map-hint { position: absolute; left: var(--gutter); bottom: var(--ov-b); z-index: var(--z-hint);
@@ -458,14 +458,12 @@ kbd { font: 500 var(--fs-xs) var(--mono); padding: 1px 6px; border-radius: 5px; 
 .insp-range { width: 92px; accent-color: var(--accent); }
 .insp-range:disabled { opacity: .4; }
 .insp-val { width: 42px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
-.insp-color { width: 34px; height: 22px; padding: 0; border: 1px solid var(--line-2); border-radius: 4px; background: none; cursor: pointer; }
+.insp-color { width: 34px; height: 22px; padding: 0; border: 1px solid var(--line-2); border-radius: var(--r-xs); background: none; cursor: pointer; }
 .insp-btns { display: flex; justify-content: flex-end; gap: 8px; }
 .map-tools .ib.active { color: var(--accent); }
 .map-tools { position: absolute; right: var(--drawer-space); bottom: var(--ov-b); z-index: var(--z-tools); display: flex; flex-direction: column; gap: 2px; padding: 4px; }
 /* heatmap panel (heatPanel.js; docked in the sidebar) and its legend on the map */
 .heat-panel { gap: 10px; font-size: var(--fs-s); }
-.hp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -4px -6px -2px 0; }
-.hp-head h4 { flex: 1; }
 .hp-sec { display: flex; flex-direction: column; gap: 4px; }
 .hp-sec + .hp-sec { border-top: 1px solid var(--line); padding-top: 9px; }
 .hp-h { font-size: var(--fs-cap); font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
@@ -536,8 +534,8 @@ kbd { font: 500 var(--fs-xs) var(--mono); padding: 1px 6px; border-radius: 5px; 
 /* the FPS counter (js/app/fps.js): under the fullscreen button, right-aligned with it; readable over a bright or a
    dark scene. The 3D kill feed overlay below it moves down while it shows */
 .fps { position: absolute; top: calc(var(--gutter) + 42px); right: var(--drawer-space); z-index: var(--z-bar); padding: 2px 8px; border-radius: 999px;
-  font: 500 var(--fs-xs)/16px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; color: #ececef; background: rgba(10, 10, 12, .58);
-  border: 1px solid var(--line); text-shadow: 0 1px 2px rgba(0, 0, 0, .9); pointer-events: none; }
+  font: 500 var(--fs-xs)/16px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text); background: var(--glass-2);
+  border: 1px solid var(--line); text-shadow: 0 1px 2px rgba(0, 0, 0, .6); pointer-events: none; }
 .fps[hidden] { display: none; }
 .stage.fps-on .kf-overlay { top: calc(var(--gutter) + 72px); }
 .dhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 10px 10px 16px; border-bottom: 1px solid var(--line); flex: none; }
@@ -575,6 +573,8 @@ kbd { font: 500 var(--fs-xs) var(--mono); padding: 1px 6px; border-radius: 5px; 
 .rp-row:hover, .rp-row.hover { background: var(--hover); }
 .rp-row.pov { background: var(--accent-soft); }
 .rp-row.focus { background: var(--accent-mid); box-shadow: inset 2px 0 0 var(--accent); }
+.rp-row:focus-visible, .map-ev:focus-visible, .feed-sep:focus-visible, .sec-h:focus-visible, .round-head:focus-visible, .tl-row:focus-visible, .rr-table tr:focus-visible,
+table.data th:focus-visible, .vlist:focus-visible { outline-offset: -2px; }
 .rp-cols { cursor: default; padding-top: 0; padding-bottom: 0; color: var(--dim); font-size: 10px; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; }
 .rp-cols:hover { background: none; }
 .rp-cols span:nth-child(3) { text-align: right; }
@@ -584,7 +584,7 @@ kbd { font: 500 var(--fs-xs) var(--mono); padding: 1px 6px; border-radius: 5px; 
 /* the game's team icons (hudicon_<faction>) */
 .faction-icon { display: inline-block; vertical-align: -2px; margin-right: 4px; image-rendering: auto; }
 .faction-slot:empty { display: none; }
-.faction-slot { display: inline-flex; align-items: center; }
+.faction-slot { display: inline-flex; align-items: center; align-self: center; }
 .rp-talk { display: inline-flex; color: var(--tl-defuse); flex: none; }
 .rp-talk[hidden] { display: none; }
 .rp-w { color: var(--muted); font-size: var(--fs-xs); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; justify-content: flex-end; }
@@ -625,17 +625,18 @@ kbd { font: 500 var(--fs-xs) var(--mono); padding: 1px 6px; border-radius: 5px; 
 .map-ev.future:hover { opacity: .8; }
 /* the kill feed column's filters (round, player, headshots) and its columns (replay.js buildFeedFilters) */
 .feed-filters { flex: none; padding: 0 10px 0 12px; border-bottom: 1px solid var(--line); }
-.ff-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) auto auto; gap: 4px; align-items: center; padding-bottom: 6px; }
+.ff-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto auto; gap: 4px; align-items: center; padding-bottom: 6px; }
 .ff-row select { height: 28px; min-width: 0; font-size: var(--fs-xs); }
 .ff-hs { height: 28px; font: 600 var(--fs-xs) var(--mono); }
 .ff-hs.on { color: var(--accent); border-color: var(--accent-line); background: var(--accent-soft); }
+.ff-jl { padding: 0 6px; }
 .ff-reset.off { visibility: hidden; }
 /* (the weapon column as wide as the feed's widest weapon cell, 54 - 104 px: CoD2's kill icons are wider than CoD4's, and a
    headshot adds its icon - replay.js fitFeedColumns sets --kf-w) */
-.kf-cols, .map-ev.kf-row, .map-ev.kf-bomb { grid-template-columns: 38px minmax(0, 1fr) var(--kf-w, 54px) minmax(0, 1fr); column-gap: 6px; }
+.kf-cols, .map-ev.kf-row, .map-ev.kf-bomb, .map-ev.kf-join { grid-template-columns: 38px minmax(0, 1fr) var(--kf-w, 54px) minmax(0, 1fr); column-gap: 6px; }
 .kf-cols { display: grid; align-items: center; height: 20px; padding: 0 6px; font: 600 9.5px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
 .kf-cols .c { text-align: center; }
-.map-ev.kf-row, .map-ev.kf-bomb { gap: 0 6px; padding: 3px 6px; }
+.map-ev.kf-row, .map-ev.kf-bomb, .map-ev.kf-join { gap: 0 6px; padding: 3px 6px; }
 .map-ev.kf-row > .time, .map-ev.kf-bomb > .time { grid-column: 1; }
 .map-ev.kf-row > .kf-att { grid-column: 2; }
 .map-ev.kf-row > .kf-w { grid-column: 3; display: flex; justify-content: center; align-items: center; gap: 2px; }
@@ -643,6 +644,13 @@ kbd { font: 500 var(--fs-xs) var(--mono); padding: 1px 6px; border-radius: 5px; 
 .kf-att, .kf-vic { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kf-vic > .player { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .map-ev.kf-bomb > .kf-what { grid-column: 2 / -1; color: var(--warn); overflow: hidden; text-overflow: ellipsis; }
+/* a player joined / left (rounds.js joinNodes): muted, the arrow in the Events tab's colours */
+.map-ev.kf-join > .kf-what { grid-column: 2 / -1; display: flex; align-items: center; gap: 5px; min-width: 0; font-size: var(--fs-xs); }
+.kf-join .player, .tl-row.join .player { min-width: 0; overflow: hidden; text-overflow: ellipsis; opacity: .8; }
+.jl-arrow { flex: none; font-weight: 600; }
+.jl-arrow.jl-in { color: #3ea8ff; }
+.jl-arrow.jl-out { color: #ff8f8f; }
+.jl-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 
 /* ---- player bar (replay.js; cod4-demo's) ---- */
 .bar { grid-area: bar; position: relative; z-index: var(--z-bar); height: var(--bar-h); background: var(--bg); border-top: 1px solid var(--line);
@@ -711,8 +719,8 @@ kbd { font: 500 var(--fs-xs) var(--mono); padding: 1px 6px; border-radius: 5px; 
 /* the time over the head (playback.js tipAt; the CoD2 viewer's): only while the pointer is over the timeline, while the head
    is dragged (.drag - a touch too) and with the keyboard's focus on it - then over the view's lower edge, as a tooltip (the
    player bar is cod4-demo's 92 px, no room of its own for it) */
-.tl-tip { position: absolute; top: -15px; transform: translateX(-50%); font: 500 var(--fs-xs)/1.3 var(--mono); background: #fff; color: var(--on-light);
-  border-radius: 5px; padding: 1px 6px; pointer-events: none; white-space: nowrap; opacity: 0; transition: opacity var(--ease); }
+.tl-tip { position: absolute; top: -15px; transform: translateX(-50%); font: 500 var(--fs-xs)/1.3 var(--mono); background: var(--text); color: var(--on-light);
+  border-radius: var(--r-xs); padding: 1px 6px; pointer-events: none; white-space: nowrap; opacity: 0; transition: opacity var(--ease); }
 .timeline:hover > .tl-tip, .timeline.drag > .tl-tip, .timeline:has(> canvas:focus-visible) > .tl-tip { opacity: 1; }
 /* the round labels (playback.js layoutMarks): a lane under the bar, below the kill ticks (they end at 33 px) */
 .tl-marks { position: absolute; left: 0; right: 0; top: 36px; height: 11px; font: 500 10px/11px var(--mono); }
@@ -775,15 +783,57 @@ table.data tr.pov td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
 /* scoreboard column widths: one table for both teams, so the columns of both teams and of the total
    rows line up. The player name has a fixed width; the statistics columns share the rest equally.
    Below min-width the table scrolls sideways. */
-table.data.scoreboard { --player-col-width: 15rem; --clan-col-width: 6.5rem; table-layout: fixed; min-width: 62rem; }
+/* (4px cell padding and Clan 5.5rem as cod4-demo's; Player shrinks with the window from 15rem to cod4-demo's 11.5rem: at a 1280px
+   window 2 headers do not fit instead of 7, and in a wide one the POV / LEFT badges keep their place. A header that does not
+   fit ends in "…", its tooltip has the full name) */
+table.data.scoreboard { --player-col-width: clamp(11.5rem, 14vw, 15rem); --clan-col-width: 5.5rem; table-layout: fixed; min-width: 62rem; }
 table.data.scoreboard col.col-player { width: var(--player-col-width); }
 table.data.scoreboard col.col-clan { width: var(--clan-col-width); }
-table.data.scoreboard th.col-stat, table.data.scoreboard td.col-stat { padding-left: 8px; padding-right: 8px; text-align: right; }
+table.data.scoreboard th.col-stat, table.data.scoreboard td.col-stat { padding-left: 4px; padding-right: 4px; text-align: right; }
+table.data.scoreboard th.col-stat { padding-left: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* (zPAM adds two columns to cod4-demo's set: in a smaller window the headers a little closer, K / A / D / TK / TKd / 3K+ narrower) */
+@media (max-width: 1500px) { table.data.scoreboard th.col-stat { letter-spacing: .02em; } table.data.scoreboard col.col-small { width: 2.2rem; } }
+@media (max-width: 1300px) { table.data.scoreboard th.col-stat { letter-spacing: 0; } }
 table.data.scoreboard .col-clan, table.data.scoreboard .col-player { overflow: hidden; text-overflow: ellipsis; }
 /* sort arrow of a statistics column: in the space reserved on the left, so the right-aligned header keeps its place */
-table.data.scoreboard th.col-stat.sorted::after { position: absolute; left: 8px; top: 50%; transform: translateY(-50%); content: "\25BE"; }
+table.data.scoreboard th.col-stat.sorted::after { position: absolute; left: 2px; top: 50%; transform: translateY(-50%); content: "\25BE"; }
 table.data.scoreboard th.col-stat.sorted.asc::after { content: "\25B4"; }
-table.data.scoreboard tbody tr.team-head ~ tr.team-head td { border-top: 14px solid var(--solid); }
+table.data.scoreboard tbody tr.team-head ~ tr.team-head td { border-top: 14px solid var(--bg); }
+/* the Hits tab (js/app/hitsTab.js; cod4-demo's): the aim offset and the hit distribution side by side, one filter bar */
+.hits-bar .hits-sel { height: 32px; }
+.hits-bar .hits-sel select { height: 28px; max-width: 13rem; }
+.hits-bar .hits-sw { height: 32px; gap: 8px; }
+.hits-src { font-size: var(--fs-xs); }
+.hits-cards { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+.hits-card { background: var(--solid); border: 1px solid var(--line); border-radius: var(--r-l, 12px); padding: 12px 14px; min-width: 0; }
+.hits-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
+.hits-head h4 { margin: 0; font: 600 var(--fs-xs)/1.2 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.hits-card .note { font-size: var(--fs-xs); margin-bottom: 8px; }
+.hits-aim, .hits-dist { display: flex; align-items: flex-start; gap: 14px; flex-wrap: wrap; }
+.hits-dist > div:last-child { flex: 1 1 190px; min-width: 190px; }
+.hits-canvas { display: block; }
+.hits-stats { display: grid; gap: 6px; font: 500 var(--fs-xs) var(--mono); min-width: 120px; }
+.hits-stats small { display: block; color: var(--dim); font-family: var(--sans); }
+.hits-stats b { color: var(--text); font-weight: 600; }
+.hits-stats .faint b { color: var(--muted); font-weight: 500; }
+table.hits-groups { border-collapse: collapse; font: 500 var(--fs-s) var(--mono); margin-top: 6px; }
+table.hits-groups td { padding: 4px 10px; }
+table.hits-groups td.g { color: var(--muted); letter-spacing: .06em; }
+table.hits-groups td.g .approx { margin-left: 4px; }
+table.hits-groups td.n { text-align: right; color: var(--text); }
+table.hits-groups td.p { text-align: right; color: var(--muted); }
+table.hits-groups tr.total td { padding-top: 10px; border-top: 1px solid var(--line); }
+.hits-gnote { max-width: 260px; margin-top: 10px; }
+.hits-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 8px; color: var(--muted); font-size: var(--fs-xs); }
+.hits-legend .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+.hits-legend .dot.hit { background: var(--hit-blue); } .hits-legend .dot.head { background: var(--hit-yellow); }
+.hits-legend .dot.kill { background: var(--hit-red); } .hits-legend .dot.miss { background: var(--hit-blue); opacity: .35; }
+@media (max-width: 1399px) { .hits-cards { grid-template-columns: minmax(0, 1fr); } }
+/* the Scoreboard tab: on the page's background, no dark fills of its own (the sticky head stays opaque to cover the rows under it) */
+.details:has(#tab-scoreboard.active) { background: var(--bg); }
+table.data.scoreboard th { background: var(--bg); }
+table.data.scoreboard tr.team-head td { background: none; }
+table.data.scoreboard tbody tr.team-head:hover td { background: var(--hover); }
 /* badges and markers */
 .badge { display: inline-block; padding: 1px 6px; border-radius: 5px; font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase;
   background: transparent; color: var(--muted); border: 1px solid var(--line-2); vertical-align: 1px; line-height: 1.4; }
@@ -821,6 +871,7 @@ table.data.scoreboard tbody tr.team-head ~ tr.team-head td { border-top: 14px so
   white-space: nowrap; overflow: hidden; }
 .vrow:hover { background: var(--hover); }
 .vrow.clickable { cursor: pointer; }
+.vlist:focus-visible .vrow.kbd { background: var(--accent-mid); box-shadow: inset 2px 0 0 var(--accent); }      /* (the keyboard's row: dom.js virtualList) */
 .vrow .time { color: var(--muted); width: 58px; flex: none; font: 400 var(--fs-s) var(--mono); }
 .vrow .round { color: var(--dim); width: 64px; flex: none; font-size: var(--fs-s); }
 .vrow .type { width: 150px; flex: none; }
@@ -846,9 +897,9 @@ table.data.scoreboard tbody tr.team-head ~ tr.team-head td { border-top: 14px so
 .round-combat .rc-item { display: inline-flex; align-items: center; gap: 4px; }
 .badge.win { color: var(--tl-defuse); }
 .tl-what > .badge { margin-left: 8px; }
-.round-report { margin: 2px 16px 8px 18px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; }
-.round-report .rr-head { font-size: 12px; margin-bottom: 4px; }
-.rr-table { border-collapse: collapse; font-size: 12px; }
+.round-report { margin: 2px 16px 8px 18px; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--r-s); }
+.round-report .rr-head { font-size: var(--fs-s); margin-bottom: 4px; }
+.rr-table { border-collapse: collapse; font-size: var(--fs-s); }
 .rr-table td { padding: 1px 12px 1px 0; vertical-align: top; }
 .rr-table .rr-kill td:nth-child(2) { color: var(--tl-defuse); }
 .rr-table .rr-killed td:nth-child(2), .rr-table .rr-team td:nth-child(2) { color: var(--warn); }
@@ -904,6 +955,7 @@ table.data.scoreboard tbody tr.team-head ~ tr.team-head td { border-top: 14px so
 .ex-form { padding: 0 20px 4px; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; min-height: 0; }
 .ex-row { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: center; gap: 4px 12px; }
 .ex-row > select { width: 100%; height: 30px; }
+.ex-row select.ex-kill { min-width: 0; }
 .ex-label { color: var(--muted); }
 .ex-custom, .ex-sub { grid-template-columns: 110px auto auto; justify-content: start; }
 .ex-sub > select { grid-column: 2 / 4; }
@@ -939,16 +991,24 @@ table.data.scoreboard tbody tr.team-head ~ tr.team-head td { border-top: 14px so
 .view3d .label-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: calc(var(--z-view-ui) - 1); }
 .view3d .hud-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: var(--z-view-ui); }
 /* the game's scoreboard while Tab is held (scoresOverlay.js): over the 2D / 3D view and its HUD, under the panels */
-.scores-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 8; }
+.scores-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 8; }
 .view3d canvas { cursor: grab; }
 /* player names in their team colour (--tc, actors.js), outlined dark so they read on bright walls */
 .p3-label { position: absolute; transform: translate(-50%, -100%); white-space: nowrap; font: 600 11.5px var(--sans); color: var(--tc, var(--text));
   text-shadow: -1px 0 #000, 1px 0 #000, 0 -1px #000, 0 1px #000, 0 0 3px #000; padding-bottom: 4px; }
 .p3-label.stale { color: var(--spec); }
 .p3-label.focus { color: var(--accent); font-weight: 700; }
-/* X-Ray "Player + name": the name of a player out of sight on a badge in the team colour */
+/* X-Ray "Players + names": the name of a player out of sight on a badge in the team colour */
 .p3-label.xray-hidden { color: #fff; padding: 1px 6px; margin-top: -4px; border-radius: 5px; background: color-mix(in srgb, var(--tc, var(--text)) 62%, rgba(11, 11, 12, .5));
   text-shadow: 0 0 2px #000; }
+/* the team's shape on the badge (actors.js data-mark: ▲ the blue team, ◆ the red one) */
+.p3-label.xray-hidden[data-mark]::before { content: attr(data-mark) ' '; font-size: 9px; vertical-align: 1px; }
+/* the team's shape next to its colour, so the teams read without telling the colours apart (main.js teamMark) */
+.tmark { display: inline-block; width: 9px; height: 9px; flex: none; margin-right: 5px; vertical-align: 0; background: currentColor; }
+.tmark.blue { color: var(--team-blue); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.tmark.red { color: var(--team-red); clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+.score-team .tmark { margin-right: 6px; }
+.th .tmark { align-self: center; margin-right: 0; }
 .p3-label.site { font: 700 22px var(--sans); color: var(--site); text-shadow: 0 0 4px #000, 0 0 2px #000; }
 /* the 3D view's own kill feed (killfeed.js Overlay): top right of the view, newest at the bottom */
 /* the in-game chat over the view (chatOverlay.js, the player bar's Chat): in the custom look left, above the game's message
@@ -969,23 +1029,23 @@ table.data.scoreboard tbody tr.team-head ~ tr.team-head td { border-top: 14px so
    (2D); in 2D, 3D and fullscreen, independent of the HUD button; hidden while the scoreboard (Tab) is shown, moved left of the
    kill feed column while that shows over the view in fullscreen */
 .dmg-tk { position: absolute; top: 22%; right: var(--drawer-space); z-index: var(--z-view-ui); width: 200px; max-width: calc(50% - var(--drawer-space));
-  max-height: 56%; overflow: hidden; display: flex; flex-direction: column; gap: 6px; pointer-events: none; font: 500 12px/1.35 var(--sans);
+  max-height: 56%; overflow: hidden; display: flex; flex-direction: column; gap: 6px; pointer-events: none; font: 500 var(--fs-s)/1.35 var(--sans);
   transition: right .22s ease; }
 .dmg-tk[hidden] { display: none; }
-.dmg-tk-g, .dmg-tk-note { background: rgba(10, 10, 12, .62); border-radius: 6px; box-shadow: 0 1px 3px rgba(0, 0, 0, .4); }
+.dmg-tk-g, .dmg-tk-note { background: rgba(10, 10, 12, .62); border-radius: var(--r-xs); box-shadow: 0 1px 3px rgba(0, 0, 0, .4); }
 .dmg-tk-g { padding: 5px 9px 6px; }
-.dmg-tk-note { padding: 4px 9px; color: #b9b9c0; font-size: 11px; }
+.dmg-tk-note { padding: 4px 9px; color: #b9b9c0; font-size: var(--fs-xs); }
 .dmg-tk-note[hidden] { display: none; }
 .dmg-tk-h { display: flex; justify-content: space-between; gap: 8px; font-weight: 700; font-size: 12.5px; text-shadow: 0 1px 1px #000; }
 .dmg-tk-h .n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dmg-tk-h .tot { flex: none; color: #c9c9cf; font-weight: 600; font-size: 11px; font-variant-numeric: tabular-nums; }
+.dmg-tk-h .tot { flex: none; color: #c9c9cf; font-weight: 600; font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 .dmg-tk-l { display: flex; gap: 7px; padding-left: 4px; color: #e9e9ec; font-variant-numeric: tabular-nums; text-shadow: 0 1px 1px #000; }
 .dmg-tk-l .v { min-width: 30px; text-align: right; font-weight: 700; }
 .dmg-tk-l .m { margin-left: auto; font-size: 10.5px; font-weight: 700; }
 .dmg-tk-l.hs { color: var(--hit-yellow); }
 .dmg-tk-l.kill { color: var(--hit-red); }
-.dmg-tk-more { padding-left: 4px; color: #9a9aa2; font-size: 11px; }
-#viewport:has(> .scores-layer:not([hidden])) .dmg-tk { visibility: hidden; }
+.dmg-tk-more { padding-left: 4px; color: #9a9aa2; font-size: var(--fs-xs); }
+#viewport:has(> .scores-canvas:not([hidden])) .dmg-tk { visibility: hidden; }
 .viewer.fs:not(.fs-idle):has(> .drawer:not([hidden])) .dmg-tk { right: calc(min(var(--drawer-w), 100% - 2 * var(--gutter)) + 2 * var(--gutter)); }
 /* (the player bar's HUD button off: the viewer's kill feed goes with the game HUD - view3d.js hud-off) */
 .view3d.hud-off .kf-overlay { display: none; }
@@ -1002,6 +1062,10 @@ table.data.scoreboard tbody tr.team-head ~ tr.team-head td { border-top: 14px so
 .kf-overlay .kf-row.kf-bomb { color: var(--warn); }
 
 /* ---- smaller screens ---- */
+/* ---- reduced motion: every transition and animation (the rules above handle their own cases too) ---- */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0s !important; animation-duration: 0s !important; }
+}
 @media (prefers-reduced-transparency: reduce) {
   :root { --glass: #161618; --glass-2: #1c1c1f; --blur: none; }
 }

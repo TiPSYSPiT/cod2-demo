@@ -13,10 +13,12 @@ import { entityMatrix } from './modelBatch.js';
 import { corpseAt } from '../app/match.js';
 import { gridUniforms, gridMaterial } from './lightGrid.js';
 import { cloneMaterial } from './mapLoader.js';
+import { declutter } from './xray.js';
 
 const C2 = window.C2;
 const CFG = C2.mapConfig;
 const RADIUS = 14;
+const BADGE_UP = 4;                    // px: the X-Ray badge over the plain name's place (styles.css .xray-hidden margin-top)
 const PRONE_R = 11;
 export const EYE = { stand: 60, crouch: 40, prone: 11 };
 const HEIGHT = { stand: 72, crouch: 50 };
@@ -83,7 +85,7 @@ export class Actors {
   setMode(mode) {
     this.mode = mode === 'models' && this.library ? 'models' : 'simple';
     if (this.mode === 'models' && !this.libReady) {
-      this.library.load().then(ok => { this.libReady = ok; if (!ok) this.failed = true; if (this.onLoaded) this.onLoaded(); });
+      this.library.load().then(ok => { this.libReady = ok; this.failed = !ok; if (this.onLoaded) this.onLoaded(); });
     }
   }
 
@@ -365,6 +367,9 @@ export class Actors {
     const label = document.createElement('div');
     label.className = 'p3-label';
     label.style.setProperty('--tc', '#' + color.getHexString());     // the name in the team colour (styles.css)
+    // the team's shape (▲ the blue team, ◆ the red one) on the X-Ray badge: readable without the colours
+    const team = (this.M.d.players.find(p => p.client === cl) || {}).team, app = this.M.app;
+    if ((team === 'A' || team === 'B') && app) label.dataset.mark = team === app.blueTeam ? '▲' : '◆';
     this.layer.append(label);
     // the markers throw no shadow (shadows.js: every other mesh of the actors does)
     ring.userData.noCookie = fire.userData.noCookie = true;
@@ -466,7 +471,7 @@ export class Actors {
         ch.group.rotation.set(0, 0, s.yaw * D2R);
         this.animate(ch, cl, s, t);
         if (this.grid) ch.setGrid(this.gridAt(it, s.x, s.y, s.z));
-        if (this.probe) ch.setLight(this.lightAt(it, s.x, s.y, s.z));       // (no grid: the floor's light)
+        if (this.probe && !ch.gridU) ch.setLight(this.lightAt(it, s.x, s.y, s.z));      // (no grid: the floor's light)
       }
       it.modelShown = !!ch;
       b.visible = !ch;
@@ -524,7 +529,7 @@ export class Actors {
         const clip = this.library.clip(c.legs) || this.library.clip(this.library.indexOf('pb_stand_death_chest_blowback'));
         h.ch.pose(clip, (t - c.t0) / 1000);
         if (this.grid) h.ch.setGrid(this.gridAt(h, p[0], p[1], p[2]));
-        if (this.probe) h.ch.setLight(this.lightAt(h, p[0], p[1], p[2]));
+        if (this.probe && !h.ch.gridU) h.ch.setLight(this.lightAt(h, p[0], p[1], p[2]));
       }
     }
     for (const [key, h] of this.corpseItems) {
@@ -555,8 +560,10 @@ export class Actors {
     return out;
   }
 
-  /** X-Ray "Player + name": hidden = Map client -> nothing of him in sight (the name gets a badge); null: none */
+  /** X-Ray "Players + names": hidden = Map client -> nothing of him in sight (the name gets a badge), and the labels are kept
+   *  apart (declutter); null: neither */
   setXrayHidden(hidden) {
+    this.declutter = !!hidden;
     for (const it of this.items.values()) it.xrayHidden = !!(hidden && hidden.get(it.cl));
   }
 
@@ -570,25 +577,53 @@ export class Actors {
     for (const h of this.corpseItems.values()) lod(h.ch);
   }
 
-  /** HTML labels above the heads (after the camera moved) */
-  projectLabels(camera, w, h, hideClient) {
-    const v = new THREE.Vector3();
+  /** the labels shown at this camera: [{it, x, y (the bottom centre in px), depth}] - the view's labels and the video
+   *  export's (exportVideo3d.js) take the same list */
+  labelSpots(camera, w, h, hideClient) {
+    const v = new THREE.Vector3(), out = [];
     for (const it of this.items.values()) {
-      const show = it.visible && it.labelText && it.cl !== hideClient;
-      it.label.classList.toggle('xray-hidden', !!(show && it.xrayHidden));
-      if (show) {
-        const top = it.sample && it.sample.prone ? 30 : it.sample && it.sample.crouch ? 58 : 80;
-        v.set(it.pos.x, it.pos.y, it.pos.z + top).project(camera);
-        const onScreen = v.z < 1 && v.x > -1.1 && v.x < 1.1 && v.y > -1.1 && v.y < 1.1;
-        if (onScreen) {
-          it.label.style.display = '';
-          it.label.style.left = ((v.x + 1) / 2 * w).toFixed(1) + 'px';
-          it.label.style.top = ((1 - v.y) / 2 * h).toFixed(1) + 'px';
-          if (it.label.textContent !== it.labelText) it.label.textContent = it.labelText;
-          continue;
-        }
-      }
+      if (!it.visible || !it.labelText || it.cl === hideClient) continue;
+      const top = it.sample && it.sample.prone ? 30 : it.sample && it.sample.crouch ? 58 : 80;
+      v.set(it.pos.x, it.pos.y, it.pos.z + top).project(camera);
+      if (!(v.z < 1 && v.x > -1.1 && v.x < 1.1 && v.y > -1.1 && v.y < 1.1)) continue;
+      out.push({ it, x: (v.x + 1) / 2 * w, y: (1 - v.y) / 2 * h, depth: v.z });
+    }
+    return out;
+  }
+
+  /** HTML labels above the heads (after the camera moved); X-Ray "Players + names": overlapping labels moved apart (the
+   *  selected player's first, then the nearest) */
+  projectLabels(camera, w, h, hideClient) {
+    const spots = this.labelSpots(camera, w, h, hideClient), shown = new Set();
+    for (const sp of spots) {
+      const it = sp.it;
+      shown.add(it);
+      if (it.label.textContent !== it.labelText) { it.label.textContent = it.labelText; it.labelSize = null; }
+      it.label.classList.toggle('xray-hidden', !!it.xrayHidden);
+    }
+    for (const it of this.items.values()) {
+      if (shown.has(it)) continue;
       it.label.style.display = 'none';
+      it.label.classList.remove('xray-hidden');      // (no badge left for when the player shows again)
+    }
+    if (this.declutter && spots.length > 1) {
+      for (const sp of spots) {
+        const it = sp.it, focus = it.label.classList.contains('focus');
+        it.label.style.display = '';
+        // (the size is read once per text, weight and badge state: no layout read every frame)
+        const key = it.labelText + (it.xrayHidden ? '#' : '') + (focus ? '!' : '');
+        if (!it.labelSize || it.labelSize.key !== key) it.labelSize = { key, w: it.label.offsetWidth, h: it.label.offsetHeight };
+        sp.y -= it.xrayHidden ? BADGE_UP : 0;        // (where the badge is drawn)
+        Object.assign(sp, { w: it.labelSize.w, h: it.labelSize.h, rank: (focus ? -2 : 0) + sp.depth });
+      }
+      declutter(spots);
+      for (const sp of spots) if (sp.it.xrayHidden) sp.y += BADGE_UP;
+    }
+    for (const sp of spots) {
+      const st = sp.it.label.style;
+      st.display = '';
+      st.left = sp.x.toFixed(1) + 'px';
+      st.top = sp.y.toFixed(1) + 'px';
     }
   }
 

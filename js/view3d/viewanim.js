@@ -54,9 +54,14 @@ const RUN_SPEED = 190;                         // units / s: full movement offse
 const BOB_AMP = [0.007, 0.0075, 0.03], BOB_MAX = 8;   // bg_bobAmplitudeStanding / Ducked / Prone, bg_bobMax
 
 const lower = (a, t) => { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] <= t) lo = m + 1; else hi = m; } return lo - 1; };
+const CHUNK = 64;                      // (integral)
 const clamp01 = x => x < 0 ? 0 : x > 1 ? 1 : x;
 // a deterministic random number in [0, 1) per shot (the gun kick: the same after every seek)
 const hash01 = n => { let x = (n | 0) ^ 0x9e3779b9; x = Math.imul(x ^ (x >>> 16), 0x85ebca6b); x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35); return ((x ^ (x >>> 16)) >>> 0) / 4294967296; };
+
+/** the time of step n of the gun's fixed 1/60 s grid: exact on every 50 ms mark - a server frame's time, where the sum of the steps fell
+ *  now before, now after it (the gun's inputs of one step then differed from frame to frame) */
+const stepTime = n => n * 50 / 3;
 
 export class ViewAnimator {
   /** M: the match; legsName(index) -> the legs animation's name (CharacterLibrary) or null */
@@ -74,26 +79,39 @@ export class ViewAnimator {
   /** the running integral of f (ms x f) from the demo's start to t, on a fixed 50 ms grid built once per owner
    *  (weapon params) and key: what the game accumulates frame by frame since the map started - the idle sway's phase
    *  advances by its speed, which follows the ADS fraction and the held breath. Continuous between frames, the same
-   *  for the same t (also after a seek); between grid points f holds its value at the point before */
+   *  for the same t (also after a seek); between grid points f holds its value at the point before. Kept in pieces of CHUNK
+   *  points: the integral at the first, f's values - one number where they are all the same (mostly: not aiming); there is a
+   *  table per weapon and player (one number per point each: 27 MB in a 31 min demo) */
   integral(owner, key, f, t, fill = null) {
     let byKey = this.integrals.get(owner);
     if (!byKey) this.integrals.set(owner, byKey = new Map());
     let T = byKey.get(key);
     if (!T) {
       const STEP = 50, n = Math.ceil(((this.M.d.meta.durationMs || 0) + 1000) / STEP) + 1;
-      byKey.set(key, T = { STEP, val: new Float32Array(n), cum: new Float64Array(n), n, f, fill, k: 0 });
+      byKey.set(key, T = { STEP, n, f, fill, k: 0, next: 0, cum: new Float64Array(Math.ceil(n / CHUNK)), val: [] });
     }
     const i = Math.max(0, Math.min(T.n - 1, Math.floor(t / T.STEP)));
-    // (the grid built from the start as far as t - the rest as the playback gets there: a player's first first-person
+    const STEP = T.STEP, c = Math.floor(i / CHUNK);
+    // (the grid built from the start as far as t's piece - the rest as the playback gets there: a player's first first-person
     // frame built the whole demo's, 13 - 17 ms; the same values, PLAN.md step 103)
     if (i >= T.k) {
-      const { val, cum, STEP } = T, g = T.f;
+      const end = Math.min(T.n, (c + 1) * CHUNK) - 1, val = this.grid && this.grid.length >= T.n ? this.grid : (this.grid = new Float32Array(T.n));
       // (fill: f's values for a run of grid points in one pass)
-      if (T.fill) T.fill(val, T.k, i, STEP); else for (let j = T.k; j <= i; j++) val[j] = g(j * STEP);
-      for (let j = Math.max(1, T.k); j <= i; j++) cum[j] = cum[j - 1] + val[j - 1] * STEP;
-      T.k = i + 1;
+      if (T.fill) T.fill(val, T.k, end, STEP); else for (let j = T.k; j <= end; j++) val[j] = T.f(j * STEP);
+      for (let a = T.k; a <= end; a += CHUNK) {
+        const b = Math.min(T.n, a + CHUNK);
+        let sum = T.next, same = true;
+        T.cum[a / CHUNK] = sum;
+        for (let j = a; j < b; j++) { sum += val[j] * STEP; if (val[j] !== val[a]) same = false; }
+        T.next = sum;
+        T.val.push(same ? val[a] : val.slice(a, b));
+      }
+      T.k = end + 1;
     }
-    return T.cum[i] + T.val[i] * (t - i * T.STEP);
+    const V = T.val[c], one = typeof V === 'number';
+    let sum = T.cum[c];
+    if (V !== 0) for (let j = c * CHUNK; j < i; j++) sum += (one ? V : V[j - c * CHUNK]) * STEP;
+    return sum + (one ? V : V[i - c * CHUNK]) * (t - i * STEP);
   }
 
   /** a client's ADS fraction at tm as gunInputs has it (the recorder's player state, the others' estimate) */
@@ -469,6 +487,16 @@ export class ViewAnimator {
     return { speed, prone, crouch, vht: h, vhc: h, gspeed: 190, ads: this.adsOther(cl, tm, P)[0], reload: false };
   }
 
+  /** gunInputs at step n of the fixed 1/60 s grid (gunFollow, viewSway): the next frame asks for the same 150 steps but one or
+   *  two, so the last 256 are kept - for one player and weapon (a change starts over) */
+  gunStep(cl, n, W, P) {
+    let G = this.gunSteps;
+    if (!G || G.cl !== cl || G.W !== W || G.P !== P) G = this.gunSteps = { cl, W, P, n: new Array(256).fill(null), v: new Array(256).fill(null) };
+    const k = n & 255;
+    if (G.n[k] !== n) { G.v[k] = this.gunInputs(cl, stepTime(n), null, W, P); G.n[k] = n; }
+    return G.v[k];
+  }
+
   /** the gun's movement / stance offsets and their rotation as the game follows them frame by frame, simulated over
    *  the last 2.5 s in 1/60 s steps on a fixed time grid (the same t always gives the same result, also after a
    *  seek): the targets are the weapon file's *Move F / R / U and *Rot P / Y / R (stand / ducked / prone) times the
@@ -509,10 +537,10 @@ export class ViewAnimator {
       if (P.aimDownSight) return [(v('adsIdleAmount') - v('hipIdleAmount')) * i.ads + v('hipIdleAmount'), (v('adsIdleSpeed') - v('hipIdleSpeed')) * i.ads + v('hipIdleSpeed')];
       return v('hipIdleAmount') ? [v('hipIdleAmount'), v('hipIdleSpeed')] : [80, 1];
     };
-    let tm = Math.floor((t - SPAN) / STEP) * STEP, cur = null, i = null;
+    let n = Math.floor((t - SPAN) / STEP), tm = stepTime(n), cur = null, i = null;
     while (true) {
-      const next = Math.min(t, tm + STEP), dt = (next - tm) / 1000;
-      i = this.gunInputs(cl, next, null, W, P);
+      const next = Math.min(t, stepTime(++n)), dt = (next - tm) / 1000;
+      i = next < t ? this.gunStep(cl, n, W, P) : this.gunInputs(cl, t, null, W, P);
       const T = targets(i);
       if (!cur) {
         // (the start of the window: settled at its targets)
@@ -551,13 +579,12 @@ export class ViewAnimator {
     const v = k => P[k] || 0, STEP = 1000 / 60, SPAN = 2500;
     const idleOf = ads => (P.aimDownSight ? [(v('adsIdleAmount') - v('hipIdleAmount')) * ads + v('hipIdleAmount'), (v('adsIdleSpeed') - v('hipIdleSpeed')) * ads + v('hipIdleSpeed')]
       : v('hipIdleAmount') ? [v('hipIdleAmount'), v('hipIdleSpeed')] : [80, 1]);
-    let tm = Math.floor((t - SPAN) / STEP) * STEP, factor = null, ads = 0, breath = 1, amt = 0;
+    let n = Math.floor((t - SPAN) / STEP), tm = stepTime(n), factor = null, ads = 0;
     while (true) {
-      const next = Math.min(t, tm + STEP), dt = (next - tm) / 1000;
-      const i = this.gunInputs(cl, next, null, W, P), r = M.psRow(cl, next);
-      ads = i.ads || 0; breath = r >= 0 ? M.psLerp(r, 'breath', next) : 1;
+      const next = Math.min(t, stepTime(++n)), dt = (next - tm) / 1000;
+      const i = next < t ? this.gunStep(cl, n, W, P) : this.gunInputs(cl, t, null, W, P);
+      ads = i.ads || 0;
       const tf = i.prone ? (P.idleProneFactor != null ? P.idleProneFactor : 1) : i.crouch ? (P.idleCrouchFactor != null ? P.idleCrouchFactor : 1) : 1;
-      amt = idleOf(ads)[0];
       if (factor == null) factor = tf;
       else if (ads !== 0 && factor !== tf) factor = factor < tf ? Math.min(tf, factor + dt * 0.5) : Math.max(tf, factor - dt * 0.5);
       if (next >= t) break;
@@ -565,7 +592,8 @@ export class ViewAnimator {
     }
     // (the phase: integrated since the map's start, as gunFollow's idle)
     const phase = this.idlePhase(cl, t, W, P, true);
-    const k = factor * amt * ads * breath * 0.01;
+    const r = M.psRow(cl, t), breath = r >= 0 ? M.psLerp(r, 'breath', t) : 1;
+    const k = factor * idleOf(ads)[0] * ads * breath * 0.01;
     return k ? [Math.sin(phase * 0.001) * k, Math.sin(phase * 0.0007) * k] : null;
   }
 

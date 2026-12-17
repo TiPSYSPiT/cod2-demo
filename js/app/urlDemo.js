@@ -24,11 +24,21 @@ export class LinkError extends Error {
  *  cod4-demo's short form ?d=<URL>&t=<seconds> is read too: d stands for demoUrl when the link has no demoUrl
  *  (the same checks - https only; the share link keeps writing demoUrl) */
 export function linkParams(loc = location) {
-  const q = new URLSearchParams(loc.search);
-  const h = new URLSearchParams((loc.hash || '').replace(/^#/, ''));
+  const q = new URLSearchParams(loc.search), hash = (loc.hash || '').replace(/^#/, '');
+  const h = new URLSearchParams(hash.includes('=') ? hash : '');      // (a plain #anchor is no parameter)
   for (const [k, v] of h) if (!q.has(k)) q.set(k, v);
   if (!q.has('demoUrl') && q.has('d')) q.set('demoUrl', q.get('d'));
   return q;
+}
+
+/** the parameters the viewer reads: the link's, the page's own (README), the development ones */
+const KNOWN = new Set(['demoUrl', 'd', 'demo', 'name', 't', 'round', 'player', 'focus', 'view', 'speed',
+  'sound', 'cam', 'shadows', 'fx', 'cull', 'debug', 'shadercheck']);
+/** what other sites append to every link they pass on: not the sender's mistake, not worth a note */
+const TRACKING = /^(utm_\w+|fbclid|gclid|dclid|gbraid|wbraid|msclkid|twclid|ttclid|yclid|igshid|igsh|mc_[ce]id|ref|ref_src|si|_gl|_ga)$/i;
+/** the parameters (linkParams) the viewer does not know -> their names, shortened */
+export function unknownParams(params) {
+  return [...new Set(params.keys())].filter(k => k && !KNOWN.has(k) && !TRACKING.test(k)).map(k => k.slice(0, 40));
 }
 
 export function hostAllowed(host) {
@@ -109,7 +119,9 @@ export async function download(url, { onProgress = () => {}, signal } = {}) {
     try {
       res = await fetch(url.href, { credentials: 'omit', mode: 'cors', redirect: 'follow', referrerPolicy: 'no-referrer', signal: ctrl.signal });
     } catch (err) {
-      throw stopped() || await whyFailed(url);
+      clearTimeout(timer);
+      const why = stopped() || await whyFailed(url, ctrl.signal);
+      throw stopped() || why;                    // (cancelled meanwhile)
     }
     // (a redirect: the address the file came from must pass the same rules)
     if (res.url) {
@@ -178,7 +190,7 @@ function tooLarge(size) {
 
 /** fetch failed without an answer the page may read: the network, or the server's CORS rules (a page cannot tell them
  *  apart). A second request without CORS (its answer opaque, its body cancelled) tells: it gets an answer -> CORS. */
-async function whyFailed(url) {
+async function whyFailed(url, signal) {
   const host = url.hostname;
   const cors = new LinkError('cors', 'Blocked by CORS:', 'The server ' + host + ' answered, but does not allow this page to read the file. ' +
     'The server hosting the demo must send the header "Access-Control-Allow-Origin: ' + location.origin + '" (or "*") with it.');
@@ -186,6 +198,7 @@ async function whyFailed(url) {
   if (navigator.onLine === false) return net;
   const probe = new AbortController();
   const t = setTimeout(() => probe.abort(), 10000);
+  signal.addEventListener('abort', () => probe.abort(), { once: true });
   try {
     await fetch(url.href, { mode: 'no-cors', credentials: 'omit', referrerPolicy: 'no-referrer', signal: probe.signal });
     return cors;

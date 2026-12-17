@@ -59,7 +59,6 @@ export class WorldItems {
       g, start: Math.max(g.segments[0][0], g.launch != null ? g.launch : g.first),
       end: g.detonation ? g.detonation.t : g.last + 50, cache: {}
     }));
-    this.maxItem = this.items.reduce((m, it) => Math.max(m, it.end - it.start), 0);
     this.bombCache = {};
     this.glow = undefined;          // the glow mesh (null: its model is not exported)
     this.bombDrawn = false;         // (effects.js draws its box marker only when the model is not)

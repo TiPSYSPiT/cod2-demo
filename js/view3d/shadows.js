@@ -7,8 +7,8 @@
  * Here: two depth maps from the sun (orthographic, around the point the camera looks at):
  * - the casters (layer COOKIE_LAYER: every mesh of the actors except the markers, userData.noCookie),
  *   SIZE x SIZE over 2 x EXTENT units, every frame;
- * - the occluders (the world and the props, layer WORLD_LAYER; alpha-tested foliage keeps its holes,
- *   blended surfaces are left out), over a wider area, rendered again only when the view moves on.
+ * - the occluders (the world and the props, layer WORLD_LAYER; blended surfaces and alpha-tested ones - leaves,
+ *   nets, fences - are left out), over a wider area, rendered again only when the view moves on.
  * A receiver (receiveCookie: the world's and the props' materials) is darkened where a caster lies
  * between it and the sun, up to LENGTH units behind the caster (the cookie's projection length), and
  * only if it is the first surface the sun reaches there - a player on a roof shades the roof, not the
@@ -121,19 +121,17 @@ function depthTarget(size) {
   return t;
 }
 
-/** depth materials per source material for the occluders: alpha-tested ones keep their holes, blended
- *  ones occlude nothing (glass, decals, the blended terrain layers lie on surfaces that do) */
+/** depth materials per source material for the occluders: blended ones occlude nothing (glass, decals, the blended
+ *  terrain layers lie on surfaces that do), nor do alpha-tested ones: behind every leaf the player's soft shadow on ground
+ *  the light map shows sunlit broke into hard pieces (tried with their maps: PLAN.md step 115, step 5) */
 class DepthMaterials {
   constructor() { this.map = new WeakMap(); this.none = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, depthTest: false }); }
   get(m) {
     if (!m.visible) return this.none;          // (a draw group the game type or an explosion removed)
     let d = this.map.get(m);
     if (d) return d;
-    if (m.transparent || m.blending !== THREE.NormalBlending || m.depthWrite === false) d = this.none;
-    else {
-      d = new THREE.MeshDepthMaterial({ side: THREE.DoubleSide });
-      if (m.alphaTest && m.map) { d.map = m.map; d.alphaTest = m.alphaTest; }
-    }
+    if (m.transparent || m.blending !== THREE.NormalBlending || m.depthWrite === false || m.alphaTest) d = this.none;
+    else d = new THREE.MeshDepthMaterial({ side: THREE.DoubleSide });
     this.map.set(m, d);
     return d;
   }

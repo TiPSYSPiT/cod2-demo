@@ -2,7 +2,7 @@
  * After the frame, two passes over the players only (≤ one draw per mesh each):
  * 1. their visible surface - where they pass the depth test as drawn (LessEqual, pulled slightly forward)
  *    - marks the stencil; colour and depth unchanged. One occlusion query per player (WebGL2) says whether
- *    any of him is in sight: `hidden` for the name badge of mode "Player + name" (a frame late).
+ *    any of him is in sight: `hidden` for the name badge of mode "Players + names" (a frame late).
  * 2. their hidden parts - where they fail the depth test (GreaterDepth) and the stencil is not marked -
  *    as a translucent silhouette in the team colour with a brighter rim (a matcap), each pixel once; not the
  *    lowest FEET_BAND units of the player: boots reaching into the ground (slopes, terrain) fail the depth
@@ -10,7 +10,23 @@
  * Visible players stay untouched, also where they cover themselves (an arm in front of the body). */
 import * as THREE from 'three';
 
-export const XRAY_MODES = [['off', 'Off'], ['player', 'Player'], ['names', 'Player + name']];
+/** labels that overlap: each box {x, y (the bottom centre), w, h, rank (lower: placed first)} gets a new y -
+ *  moved up until it is free of the boxes placed before it (at most `tries` steps). Used by the view's
+ *  labels (actors.js) and the video export (exportVideo3d.js), so both look the same (cod4-demo's) */
+export function declutter(boxes, gap = 2, tries = 6) {
+  const placed = [];
+  for (const b of [...boxes].sort((a, c) => a.rank - c.rank)) {
+    for (let k = 0; k < tries; k++) {
+      const hit = placed.find(o => Math.abs(o.x - b.x) * 2 < o.w + b.w + gap && b.y > o.y - o.h - gap && b.y - b.h - gap < o.y);
+      if (!hit) break;
+      b.y = hit.y - hit.h - gap;                // just above the label it touches
+    }
+    placed.push(b);
+  }
+  return boxes;
+}
+
+export const XRAY_MODES = [['off', 'Off'], ['player', 'Players'], ['names', 'Players + names']];
 // units above the player's origin (his feet) without a silhouette - measured on toujane_fix: the tint of boots
 // in the ground is gone from 4 (most of it lies below the origin); what is left in sight is edge pixels
 const FEET_BAND = 4;
@@ -84,6 +100,9 @@ export class XRay {
     }
     return changed;
   }
+
+  /** the WebGL context came back: the queries went with the lost one (their results would never come) */
+  reset() { this.queries.clear(); }
 
   /** client -> hidden (the last finished query) */
   hidden() {

@@ -7,7 +7,7 @@ import { Replay } from './replay.js';
 import { View2D } from '../view2d/view2d.js';
 import { InfoHint } from './infoHint.js';
 import { primeAudio, soundWanted } from './audio.js';
-import { linkParams, checkUrl, download, parseTime, shareUrl, cleanName, nameFromUrl, LinkError } from './urlDemo.js';
+import { linkParams, unknownParams, checkUrl, download, parseTime, shareUrl, cleanName, nameFromUrl, LinkError } from './urlDemo.js';
 import { migrateSettings } from './settings.js';
 import { ScoresOverlay } from './scoresOverlay.js';
 import { LoadTrack } from './loadSteps.js';
@@ -60,6 +60,7 @@ const cssVar = name => getComputedStyle(document.documentElement).getPropertyVal
 /* ---- app facade (used by the UI modules: scoreboard, rounds, chat, events, popups) ---- */
 const app = {
   get data() { return state.data; },
+  toast: (...a) => toast(...a),
   playerNode(cl, opts = {}) {
     const d = state.data;
     if (cl == null) return C2.ui.na('unknown player');
@@ -121,13 +122,18 @@ const app = {
     return cssVar(key === state.blueTeam ? '--team-blue' : '--team-red');
   },
   get blueTeam() { return state.blueTeam; },
+  /** the team's shape next to its colour (colour-blind safe): ▲ the blue team, ◆ the red one (css: .tmark; cod4-demo's) */
+  teamMark(key) {
+    if (key !== 'A' && key !== 'B') return null;
+    return el('i', { class: 'tmark ' + (key === state.blueTeam ? 'blue' : 'red'), 'aria-hidden': 'true' });
+  },
   /** the HUD (hud.js: the game's fonts, strings, team colours) the Tab scoreboard and the chat draw with - one for both */
   get hud() { return scores.hud; },
   fps,
-  /** from the details tabs: close the overlay and jump to 2 s before t */
+  /** from the details tabs: close the overlay and jump to JUMP_BEFORE_MS (2 s) before t */
   gotoMap(t, roundIndex) {
-    showDetails(false);
-    if (state.replay) state.replay.gotoEvent(Math.max(0, t - 2000), roundIndex);
+    showDetails(false, true);
+    if (state.replay) state.replay.gotoEvent(Math.max(0, t - C2.mapConfig.JUMP_BEFORE_MS), roundIndex);
   }
 };
 C2.app = app;
@@ -165,8 +171,7 @@ function refreshTeamNames() {
     const name = app.teamName(n.dataset.teamName);
     if (n.textContent !== name) n.textContent = name;
   }
-  state.rendered.clear();
-  for (const id of ['tab-scoreboard', 'tab-rounds', 'tab-chat', 'tab-events']) clear($(id));
+  clearDetails();
   if (!$('details').hidden) showTab(state.detailsTab);
   if (state.replay) { state.replay.emit('teams'); state.replay.invalidate(); }
 }
@@ -185,34 +190,73 @@ function applyTeamColors(data) {
 }
 
 /* ---- loading ---- */
-/** the previous demo (or download) goes, the progress shows */
-function reset() {
+/** a load begins: the one before it (its download, its worker) ends, the progress shows. The demo open now is kept - paused,
+ *  hidden ("parked") - until the new one shows (show), so that Cancel or a demo that does not load brings it back (fail ->
+ *  unparkReplay); cod4-demo's */
+function beginLoad() {
   if (state.download) { state.download.abort(); state.download = null; }
+  if (state.worker) { state.worker.terminate(); state.worker = null; }
+  if (state.replay && !state.parked) {
+    const R = state.replay;
+    if (R.pb.playing) R.pb.toggle();
+    if (R.view) R.view.hide();
+    C2.mapStats.close();
+    state.parked = { name: $('file-name').textContent, source: state.source, fileInfo: state.fileInfo };
+  }
   $('error').hidden = true;
-  clear($('warnings'));
   $('viewer').hidden = true;
-  for (const id of [...SHOWN_WITH_DEMO, 'share-btn', 'progress-cancel']) $(id).hidden = true;
-  for (const n of document.querySelectorAll('.link-start')) n.remove();
+  for (const id of [...SHOWN_WITH_DEMO, 'share-btn']) $(id).hidden = true;
   document.body.classList.remove('loaded');
-  if (state.replay) { scores.setReplay(null); state.replay.destroy(); state.replay = null; }
   fps.show(false);
   $('dropzone').hidden = true;
   $('progress').hidden = false;
+  showCancel(true);
+}
+/** the progress section's Cancel button: while a demo downloads, is read or parsed */
+function showCancel(on) { $('progress-cancel').hidden = !on; }
+/** Cancel: the download stops (its own catch says so), or the file's reading and parsing (the worker ends) */
+function cancelLoad() {
+  if (state.download) { state.download.abort(); return; }
+  if ($('progress').hidden) return;
+  if (state.worker) { state.worker.terminate(); state.worker = null; }
+  ++state.loadId;
+  fail('Loading ' + ($('file-name').textContent || 'the demo') + ' was cancelled.', null, { title: '', note: true });
+}
+/** the parked demo shown again, where it was (paused); content: why the other one did not load - a dismissible note over it */
+function unparkReplay(content) {
+  const R = state.replay, p = state.parked;
+  state.parked = null;
+  state.source = p.source;
+  state.fileInfo = p.fileInfo;
+  $('file-name').textContent = p.name;
+  $('dropzone').hidden = false;
+  $('viewer').hidden = false;
+  for (const id of SHOWN_WITH_DEMO) $(id).hidden = false;
+  $('share-btn').hidden = !state.source;
+  document.body.classList.add('loaded');
+  fps.show(true);
+  if (R.view) R.view.show();             // (none yet: its 3D is still loading - setView shows it)
+  R.pb.invalidate();
+  for (const n of document.querySelectorAll('.toast.load-note')) n.remove();
+  toast(content, 0, 'banner-warn load-note');
 }
 
 /* ---- a demo's load, step by step (loadSteps.js; PLAN.md step 112): the steps the demo's start will take - a link's
  * download, the file, the parse, the analysis, then the view it opens in (3D: its code, the map's geometry, shaders,
  * textures, props, lighting, the first frame; 2D: the map image). In the progress area until the viewer is up, then
  * over the view (show); the views report through replay.loadTrack ---- */
-const STEPS_3D = [['code3d', '3D code', 'Loading the 3D code (three.js)', 8], ['world', 'Map geometry', 'Loading the map geometry', 20],
-  ['shaders', 'Shaders', 'Compiling the shaders', 8], ['textures', 'Textures', 'Loading the textures', 20],
-  ['props', 'Map models', 'Loading the map models', 8], ['light', 'Lighting', 'Loading the lighting', 3], ['frame', 'First frame', 'Drawing the first frame', 2]];
+// (the weights: fitted to 12 cold 3D starts measured on 2026-12-15 - four demos in Chrome and Firefox from this machine and in
+// Chrome over 50 Mbit/s, where the textures take 16 - 21 of 18 - 24 s. One set has to serve a 3 s start from the cache and a 20 s
+// one over the network: with it the bar is off an even one by 3.6 s on average over the network (7.4 s before), by 0.4 s from the cache)
+const STEPS_3D = [['code3d', '3D code', 'Loading the 3D code (three.js)', 3], ['world', 'Map geometry', 'Loading the map geometry', 6],
+  ['light', 'Lighting', 'Loading the lighting', 1], ['props', 'Map models', 'Loading the map models', 2],
+  ['textures', 'Textures', 'Loading the textures', 60], ['shaders', 'Shaders', 'Compiling the shaders', 1], ['frame', 'First frame', 'Drawing the first frame', 1]];
 /** a new load's steps (the previous load's display goes); download: the link's download line, else none */
 function newTrack(download = null) {
   if (state.track) state.track.dispose();
   const T = state.track = new LoadTrack();
   if (download) T.add('download', 'Download', download, 20);
-  T.add('read', 'Reading the file', 'Reading the file', 2).add('parse', 'Parsing', 'Parsing the messages', 25).add('analyse', 'Match analysis', 'Analysing the match', 10);
+  T.add('read', 'Reading the file', 'Reading the file', 1).add('parse', 'Parsing', 'Parsing the messages', 12).add('analyse', 'Match analysis', 'Analysing the match', 4);
   if (opens3d()) for (const [k, label, doing, w] of STEPS_3D) T.add(k, label, doing, w);
   else T.add('image', 'Map image', 'Loading the map image', 3);
   // (the map's files are watched from now: asked for while the demo is parsed - "cache" on the Map geometry step)
@@ -226,7 +270,7 @@ const track = () => (state.track && !state.track.finished ? state.track : null);
 
 /** source: the link the file came from (openLink), else null; T: the steps its download began (a link, ?demo=) */
 async function load(file, source = null, T = null) {
-  reset();
+  beginLoad();
   state.source = source;
   if (!T || T.finished) T = newTrack();
   T.start('read');
@@ -240,16 +284,16 @@ async function load(file, source = null, T = null) {
   // (a viewer script the browser did not load: loaded again first - the worker is built from the loaded modules; cod4-demo's)
   try { await C2.scriptsReady(); }
   catch (err) { return loadId === state.loadId ? fail('The demo could not be analysed: ' + err.message + '.') : undefined; }
-  // (another file was opened while this one was read: that load goes on - this one must not take its worker)
+  // (another file was opened, or Cancel pressed, while this one was read: this one must not take its worker)
   if (loadId !== state.loadId) return;
   T.end('read');
   T.progress('parse', 0, (file.size / 1e6).toFixed(1) + ' MB');
-  if (state.worker) { state.worker.terminate(); state.worker = null; }
   const worker = C2.createParserWorker();
   if (!worker) return parseMainThread(buffer, loadId);
   state.worker = worker;
   worker.onmessage = ev => {
     const m = ev.data;
+    if (state.worker !== worker) return;               // (cancelled, or another demo opened: a message still on its way)
     if (m.type === 'progress') parsed(T, m.value);
     else if (m.type === 'map') warm3d(m.map, loadId);
     else if (m.type === 'done') { worker.terminate(); state.worker = null; finish(m.data, loadId); }
@@ -258,8 +302,8 @@ async function load(file, source = null, T = null) {
   worker.onerror = e => {
     e.preventDefault();
     worker.terminate();
-    if (state.worker === worker) state.worker = null;
-    if (loadId !== state.loadId) return;
+    if (state.worker !== worker) return;
+    state.worker = null;
     console.warn('Worker failed, parsing on the main thread instead.', e.message);
     // (the buffer went to the worker with the message: the file is read again)
     file.arrayBuffer().then(b => parseMainThread(b, loadId), err => { if (loadId === state.loadId) fail('The file could not be read: ' + err.message); });
@@ -278,6 +322,7 @@ function parseMainThread(buffer, loadId) {
   if (loadId !== state.loadId) return;
   const T = track();
   if (T) T.progress('parse', 0, 'on the main thread - the page may freeze briefly');
+  showCancel(false);                                   // (nothing to cancel: the page itself parses)
   setTimeout(() => {
     if (loadId !== state.loadId) return;
     let data;
@@ -302,24 +347,28 @@ function finish(data, loadId) {
  *  console); otherwise a failure of the analysis (the stack as an error) */
 function failDemo(message, invalid, stack) {
   if (invalid) console.warn('Not loaded: ' + message);
-  fail(message, invalid ? null : stack, invalid ? 'Unsupported or invalid demo:' : 'The demo could not be analysed:');
+  fail(message, invalid ? null : stack, { title: invalid ? 'Unsupported or invalid demo:' : 'The demo could not be analysed:' });
 }
 
-/** a demo from a link gets "Try again" (retry: not for a link that can never work) and "Open demo manually" */
-function fail(message, stack, title = 'Error:', retry = true) {
+/** a load that did not end in a demo. title: the bold start ('': none); note: not an error (a cancel) - a neutral box; a demo
+ *  from a link gets "Try again" (retry: not for a link that can never work) and "Open demo manually". A demo was open
+ *  before: it comes back, the message as a note over it. All text nodes: a link's address and name are never read as HTML */
+function fail(message, stack, { title = 'Error:', retry = true, note = false } = {}) {
   if (stack) console.error(stack);
   if (state.track) { state.track.dispose(); state.track = null; }
   $('progress').hidden = true;
-  $('progress-cancel').hidden = true;
+  showCancel(false);
+  const src = state.source, text = [title ? el('strong', null, title + ' ') : null, message];
+  const again = src && retry ? el('button', { class: 'tb small', type: 'button', onclick: () => openLink(src.params) }, 'Try again') : null;
+  if (state.parked && state.replay) return unparkReplay(el('span', null, text, again ? el('div', { class: 'banner-actions' }, again) : null));
   $('dropzone').hidden = false;
   const box = $('error');
-  clear(box).append(el('strong', null, title + ' '), message);
-  const src = state.source;
+  clear(box).append(el('span', null, text));
   if (src) {
-    box.append(el('div', { class: 'banner-actions' },
-      retry ? el('button', { class: 'tb small', type: 'button', onclick: () => openLink(src.params) }, 'Try again') : null,
+    box.append(el('div', { class: 'banner-actions' }, again,
       el('button', { class: 'tb small', type: 'button', onclick: () => $('file-input').click() }, 'Open demo manually')));
   }
+  box.classList.toggle('banner-note', note);
   box.hidden = false;
   // (a link opened the page: its error, under the drop area, in sight)
   if (src) try { box.scrollIntoView({ block: 'nearest' }); } catch (err) { /* old browser */ }
@@ -327,12 +376,12 @@ function fail(message, stack, title = 'Error:', retry = true) {
 
 /* ---- a demo from a link: ?demoUrl=<https URL>&name=&t=&round=&player=&view=&speed= (urlDemo.js, README) ---- */
 async function openLink(params) {
-  reset();
+  beginLoad();
   const source = { params, raw: params.get('demoUrl'), href: null, name: cleanName(params.get('name') || '') };
   state.source = source;
   const loadId = ++state.loadId;
   let url;
-  try { url = checkUrl(source.raw); } catch (err) { return fail(err.message, null, err.title, false); }
+  try { url = checkUrl(source.raw); } catch (err) { return fail(err.message, null, { title: err.title, retry: false }); }
   source.href = url.href;
   const shown = source.name || nameFromUrl(url) || url.hostname;
   $('file-name').textContent = shown;
@@ -341,7 +390,6 @@ async function openLink(params) {
   T.start('download');
   const ctrl = new AbortController();
   state.download = ctrl;
-  $('progress-cancel').hidden = false;
   const mb = n => (n / 1048576).toFixed(1) + ' MB';
   let got;
   try {
@@ -354,7 +402,7 @@ async function openLink(params) {
     if (loadId !== state.loadId) return;             // (another demo was opened: it cancelled this download)
     state.download = null;
     if (!(err instanceof LinkError)) err = new LinkError('network', 'Download failed:', String((err && err.message) || err));
-    return fail(err.message, null, err.title, err.kind !== 'url');
+    return fail(err.message, null, { title: err.title, retry: err.kind !== 'url', note: err.kind === 'cancel' });
   }
   if (loadId !== state.loadId) return;
   state.download = null;
@@ -383,7 +431,7 @@ function fadeOut(t, ms) {
 }
 
 function toast(content, ms = 0, kind = 'banner-warn') {
-  const t = el('div', { class: 'toast ' + kind }, typeof content === 'string' ? el('span', null, content) : content);
+  const t = el('div', { class: 'toast ' + kind, role: 'status' }, typeof content === 'string' ? el('span', null, content) : content);
   t.append(el('button', { class: 'ib x-btn', title: 'Dismiss', 'aria-label': 'Dismiss', onclick: () => t.remove() }, icon('x', 's')));
   $('warnings').append(t);
   if (ms) setTimeout(() => t.remove(), ms);
@@ -413,7 +461,10 @@ function applyDeepLink(replay, data, q) {
   }
   if (has('t')) {
     const t = parseTime(q.get('t'));
-    if (t != null) replay.seek(replay.base + t); else bad.push('t "' + q.get('t') + '" is not a time (seconds or mm:ss)');
+    // (past the end of the demo, or of the link's round: it starts there, with a note - cod4-demo's)
+    const end = replay.pb.range[1], late = t != null && replay.base + t > end;
+    if (late && state.source) toast('Link: t "' + q.get('t') + '" is past the end (' + C2.ui.fmtTime(end - replay.base) + ') - it starts there.');
+    if (t != null) replay.seek(Math.min(replay.base + t, end)); else bad.push('t "' + q.get('t') + '" is not a time (seconds or mm:ss)');
   }
   const who = q.get('player') || q.get('focus');
   if (who) { const p = findPlayer(data.players, who); if (p) replay.setFocus(p.client); else bad.push('player "' + who + '" is not in this demo'); }
@@ -423,6 +474,7 @@ function applyDeepLink(replay, data, q) {
   }
   const v = q.get('view');
   if (has('view') && v !== '2d' && v !== '3d') bad.push('view "' + v + '" is not 2d or 3d');
+  for (const k of unknownParams(q)) bad.push('parameter "' + k + '" is unknown');
   if (bad.length && state.source) toast('Link: ' + bad.join('; ') + ' - ignored.');
   return v === '3d' || v === '2d' ? v : state.view;
 }
@@ -471,6 +523,11 @@ async function copyLink() {
 
 /* ---- showing a demo ---- */
 function show(data) {
+  // (the demo shown before goes now - beginLoad kept it for a Cancel or a load that fails)
+  if (state.replay) { scores.setReplay(null); state.replay.destroy(data.meta.map); state.replay = null; }
+  state.parked = null;
+  clear($('warnings'));
+  for (const n of document.querySelectorAll('.link-start')) n.remove();
   state.data = data;
   applyTeamNames(data);
   applyTeamColors(data);
@@ -483,7 +540,7 @@ function show(data) {
   const warn = $('warnings');
   const mapChange = w => !!(data.meta.mapChanges && data.meta.mapChanges.length) && w.startsWith('Map change at ');
   for (const w of data.warnings) {
-    const toast = el('div', { class: 'toast banner-warn' }, el('span', null, w));
+    const toast = el('div', { class: 'toast banner-warn', role: 'status' }, el('span', null, w));
     toast.append(el('button', { class: 'ib x-btn', title: 'Dismiss', 'aria-label': 'Dismiss', onclick: () => toast.remove() }, icon('x', 's')));
     warn.append(toast);
     if (mapChange(w)) fadeOut(toast, MAP_CHANGE_MS);
@@ -494,8 +551,7 @@ function show(data) {
   fillStatus(data);
   $('viewer').hidden = false;
   for (const id of SHOWN_WITH_DEMO) $(id).hidden = false;
-  state.rendered.clear();
-  for (const id of ['tab-scoreboard', 'tab-rounds', 'tab-chat', 'tab-events']) clear($(id));
+  clearDetails();
   showDetails(false);
 
   const match = new Match(data, app);
@@ -511,7 +567,7 @@ function show(data) {
   if (state.source) linkStart(replay);
 }
 
-/* ---- 2D / 3D toggle (the 3D module and three.js load on first use) ---- */
+/* ---- 2D / 3D toggle (the 3D module and three.js load on first use, or ahead of it: ahead3d) ---- */
 let view3dModule = null;
 /** where the import map loads 'three' from (vendor/three, or a CDN if the page was changed to one) */
 function threeSource() {
@@ -559,14 +615,26 @@ async function load3d(R) {
  *  first files on their way - only when the demo will open in 3D, and not when the browser asks to save data.
  *  A failure here says nothing: load3d() reports it when the view starts. */
 function warm3d(map, loadId) {
-  if (!opens3d()) return;
-  try { if (navigator.connection && navigator.connection.saveData) return; } catch (err) { /* no hint */ }
+  if (!opens3d() || savesData()) return;
   const T = track();
-  if (T) T.start('code3d');
-  Promise.all([import('three'), import('three/addons/controls/OrbitControls.js')])
-    .then(() => import('../view3d/view3d.js'))
-    .then(m => { if (loadId === state.loadId) { if (T) T.end('code3d'); return m.prefetch3d(map); } })
-    .catch(() => null);
+  if (T) { if (code3dIn) T.end('code3d', 'ready'); else T.start('code3d'); }
+  code3d().then(m => { if (loadId === state.loadId) { if (T) T.end('code3d'); return m.prefetch3d(map); } }).catch(() => null);
+}
+const savesData = () => { try { return !!(navigator.connection && navigator.connection.saveData); } catch (err) { return false; } };
+let code3dIn = false;         // the 3D code is loaded
+/** three.js and the 3D view's code -> its module (the browser loads each file once, however often this asks) */
+function code3d() {
+  return Promise.all([import('three'), import('three/addons/controls/OrbitControls.js')])
+    .then(() => import('../view3d/view3d.js')).then(m => { code3dIn = true; return m; });
+}
+/** the 3D code and the map lists before a demo is there: when the page has loaded and the browser is idle, while the visitor
+ *  looks for a file - the start page itself waits for none of it. Only when the next demo opens in 3D, not when the
+ *  browser asks to save data. A failure says nothing: the demo's start asks again */
+function ahead3d() {
+  if (!opens3d() || savesData()) return;
+  const idle = f => (window.requestIdleCallback ? window.requestIdleCallback(f, { timeout: 3000 }) : setTimeout(f, 200));
+  const go = () => idle(() => code3d().then(m => m.warmLists()).catch(() => null));
+  if (document.readyState === 'complete') go(); else window.addEventListener('load', go, { once: true });
 }
 /** whether the demo being opened starts in the 3D view (a deep link's view=, else the viewer's last view) */
 function opens3d() {
@@ -578,6 +646,8 @@ let viewAsked = 0;            // counts the switches: one that waited for the 3D
 async function setView(key, user = false) {
   const R = state.replay;
   if (!R) return;
+  // (a video export draws with this view: not taken from it by a key)
+  if (key !== state.view && document.querySelector('.export-dlg.running')) { toast('A video export is running: wait for it or cancel it before you change the view.', 5000); return; }
   const asked = ++viewAsked;
   $('view-error').hidden = true;
   if (key === '3d' && !R.views['3d']) {
@@ -591,12 +661,14 @@ async function setView(key, user = false) {
   }
   state.view = key;
   // (the load expected 3D and the demo shows 2D - the viewer's choice, or 3D failed: its steps will not come)
-  const T = track();
-  if (T && key === '2d' && !R.views['3d']) T.skip(STEPS_3D.map(s => s[0]), 'not shown');
+  // (a parked demo whose 3D is ready only now: the steps are the next demo's, and it stays hidden - beginLoad)
+  const T = state.parked ? null : track();
+  if (T && key === '2d') T.skip(STEPS_3D.map(s => s[0]), 'not shown');
   if (user) try { localStorage.setItem(VIEW_KEY, key); } catch (err) { /* not stored */ }
-  for (const b of $('view-toggle').querySelectorAll('button')) b.classList.toggle('active', b.dataset.view === key);
+  for (const b of $('view-toggle').querySelectorAll('button')) { b.classList.toggle('active', b.dataset.view === key); b.setAttribute('aria-pressed', String(b.dataset.view === key)); }
   document.body.dataset.view = key;
   R.setView(key);
+  if (state.parked) R.view.hide();
   renderRail();
 }
 
@@ -636,9 +708,8 @@ function renderRail() {
 /** a panel as a section of the sidebar: a header that folds it, the panel's own controls below (extra: more of them) */
 function addSection(p, extra = null) {
   let node = p.node;
-  if (p.custom) {                                      // (the heatmap: heatPanel.js builds a popover - docked here instead)
+  if (p.custom) {                                      // (the heatmap: the options heatPanel.js builds)
     node = p.custom.panel;
-    node.classList.remove('pop', 'glass');
     node.hidden = false;
   }
   const h = el('button', { class: 'sec-h', type: 'button', 'aria-expanded': 'true' }, p.title, p.hint ? el('small', null, p.hint) : null, el('span', { class: 'grow' }), icon('chev', 's'));
@@ -684,9 +755,9 @@ InfoHint.onChange = refreshInfo;
 /** the info section: the match facts (overview.js), the active view's map details, the shortcuts */
 function fillInfo(node) {
   const R = state.replay, v = R && R.view;
-  const keys = [['Space', 'Play / pause'], ['← / →', '5 s back / forward'], [', / .', 'One snapshot back / forward (hold: repeat)'], ['Shift + , / .', '0.5 s back / forward'], ['Shift + ← / →', 'Previous / next round'], ['− / +', 'Slower / faster'], ['M', 'Mute (3D)'], ['C', 'Camera: POV / Follow / Free'], ['T', 'Chat: off / CoD2 original / custom'], ['G', 'Damage list (zPAM demos) on / off'], ['H', 'HUD on / off (the game HUD, the kill feed, the names)'], ['V', 'Switch 2D / 3D'], ['S / K', 'Sidebar / kill feed'], ['F', 'Fullscreen (not in the free-fly camera: down there)'], ['I / O', 'Export range start / end'], ['Tab', 'Hold for the scoreboard'], ['Esc', 'Close a dialog']];
+  const keys = [['Space', 'Play / pause'], ['← / →', '5 s back / forward'], [', / .', 'One snapshot back / forward (hold: repeat)'], ['Shift + , / .', '0.5 s back / forward'], ['Shift + ← / →', 'Previous / next round'], ['− / +', 'Slower / faster'], ['M', 'Mute (3D)'], ['C', 'Camera: POV / Follow / Free'], ['H', 'HUD on / off (the game HUD, the kill feed, the names)'], ['T', 'Chat: off / CoD2 original / custom'], ['G', 'Damage list (zPAM demos) on / off'], ['Tab', 'Hold for the scoreboard'], ['Shift + Tab', 'To the controls: then Tab / Shift + Tab move, Esc: back to the view'], ['V', 'Switch 2D / 3D'], ['S / K', 'Sidebar / kill feed'], ['I / O', 'Export range start / end'], ['F', 'Fullscreen (not in the free camera: down there)'], ['Esc', 'Close a dialog']];
   if (v && v.key === '2d') keys.push(['Q / E', 'Rotate the map'], ['Wheel / drag', 'Zoom / pan (the free camera), double-click: reset'], ['L', 'Inspect: the tilted map on / off']);
-  if (v && v.key === '3d') keys.push(['X', 'X-Ray: off / player / player + name'], ['W A S D, R / F', 'Free camera: move, up / down (Shift: fast)']);
+  if (v && v.key === '3d') keys.push(['X', 'X-ray: off / X-ray 1 (players) / X-ray 2 (+ names)'], ['W A S D', 'Free camera: move (Shift: fast)'], ['R / F, E / Q', 'Free camera: up / down']);
   const text = v && v.info ? v.info.text : '';
   const L = state.track && state.track.finished && state.track.total != null ? state.track : null;
   node.replaceChildren(state.info,
@@ -762,15 +833,47 @@ function setSection(sec, open, store = true) {
   }
 }
 
-/* ---- match details overlay (scoreboard, rounds, chat, events) ---- */
-function showDetails(open) {
+/* ---- match details overlay (scoreboard, rounds, chat, events, weapons, hits) ---- */
+// (the Hits tab's code loads with its first opening; a failed load is tried again at the next one)
+C2.tabs.hits = {
+  render(panel, a) {
+    const d = a.data;
+    panel.append(el('p', { class: 'muted' }, 'Loading…'));
+    import('./hitsTab.js').then(m => (a.data === d ? m.render(panel, a, state.replay) : null)).catch(err => {
+      if (a.data !== d) return;
+      console.error(err);
+      state.rendered.delete('hits');
+      clear(panel).append(el('div', { class: 'banner banner-error' }, 'This tab could not be loaded: ' + err.message));
+    });
+  }
+};
+/** the match details shown / closed. Open: the focus on the active tab and what lies behind out of reach (inert); closed: the focus
+ *  back on the button for who uses the keyboard - else, and after a jump to the map (toView), the keys are the view's again */
+function showDetails(open, toView = false) {
+  const was = !$('details').hidden;
   $('details').hidden = !open;
   $('details-btn').classList.toggle('active', open);
-  if (open) showTab(state.detailsTab);
+  $('details-btn').setAttribute('aria-expanded', String(open));
+  for (const n of $('viewer').children) if (n !== $('details')) n.inert = open;
+  if (open) { showTab(state.detailsTab); document.querySelector('#tabs [aria-selected=true]').focus({ preventScroll: true }); }
+  else if (was) {
+    if (keyFocus && !toView && !$('details-btn').hidden) $('details-btn').focus({ focusVisible: true });
+    else if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+  }
+}
+/** every tab of the match details empty, drawn again when it is shown (a panel left filled keeps its demo in memory) */
+function clearDetails() {
+  state.rendered.clear();
+  for (const p of document.querySelectorAll('.details .tab-panel')) clear(p);
 }
 function showTab(key) {
   state.detailsTab = key;
-  for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('active', b.dataset.tab === key);
+  for (const b of document.querySelectorAll('#tabs button')) {
+    const on = b.dataset.tab === key;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', String(on));
+    b.tabIndex = on ? 0 : -1;
+  }
   for (const p of document.querySelectorAll('.details .tab-panel')) p.classList.toggle('active', p.id === 'tab-' + key);
   if (!state.data || state.rendered.has(key)) return;
   const panel = $('tab-' + key);
@@ -784,8 +887,9 @@ function showTab(key) {
 function exportJson() {
   const d = state.data;
   if (!d) return;
-  // (the positions and the snapshot times - a typed array would be written as an object of every index - left out)
-  const out = Object.assign({}, d, { positions: '(omitted)', snapTimes: '(omitted)' });
+  // (the raw tables per snapshot left out: the positions, the snapshot times, the recording player's weapon state and HUD - typed
+  //  arrays, written as objects of every index: most of the file)
+  const out = Object.assign({}, d, { positions: '(omitted)', snapTimes: '(omitted)', psWeapon: '(omitted)', psHud: '(omitted)' });
   app.download(app.fileBase + '.json', JSON.stringify(out, null, 1));
 }
 
@@ -794,8 +898,6 @@ function init() {
   // the icons of the static markup
   $('details-btn').append(icon('chart'));
   $('export-btn').append(icon('json'));
-  $('open-icon').replaceWith(icon('folder', 's'));
-  $('drop-icon').append(icon('upload'));
   $('details-close').append(icon('x'));
   $('drawer-open').append(icon('panel'));
   $('sidebar-btn').append(icon('sidebar'));
@@ -822,6 +924,15 @@ function init() {
   $('details-btn').addEventListener('click', () => showDetails($('details').hidden));
   $('details-close').addEventListener('click', () => showDetails(false));
   for (const b of document.querySelectorAll('#tabs button')) b.addEventListener('click', () => showTab(b.dataset.tab));
+  // (a tab list's keys: ← / → / Home / End)
+  $('tabs').addEventListener('keydown', e => {
+    const all = [...document.querySelectorAll('#tabs button')], i = all.indexOf(e.target);
+    const to = { ArrowLeft: (i + all.length - 1) % all.length, ArrowRight: (i + 1) % all.length, Home: 0, End: all.length - 1 }[e.key];
+    if (i < 0 || to == null || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    e.preventDefault();
+    showTab(all[to].dataset.tab);
+    all[to].focus({ focusVisible: true });
+  });
   for (const b of $('view-toggle').querySelectorAll('button')) b.addEventListener('click', () => setView(b.dataset.view, true));
   let depth = 0;
   const isFile = e => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
@@ -835,10 +946,31 @@ function init() {
     document.body.classList.remove('dragging');
     onFiles(e.dataTransfer.files);
   });
-  // the scoreboard while Tab is held (scoresOverlay.js) - only while the viewer has the focus: in a form field, a
-  // popover, a dialog or the match details Tab moves the focus as usual; released, or the window loses the focus: gone
+  // the scoreboard while Tab is held (scoresOverlay.js) - only while the viewer has the focus (viewerHasFocus): else Tab
+  // moves the focus as usual; released, or the window loses the focus: gone. Shift + Tab is the keyboard's way to the
+  // controls: from the page to Play, from a clicked control to the one before it (while a free camera flies, Shift is its
+  // "fast" and Tab the scoreboard), Escape the way back to the view
+  document.addEventListener('focusin', e => { keyFocus = e.target.matches(':focus-visible'); }, true);
+  document.addEventListener('pointerdown', () => { keyFocus = byKey = false; }, true);
+  // a slider or a list used with the mouse gives the keyboard back to the viewer (else it keeps every shortcut); used with
+  // the keys it keeps the focus
+  let byKey = false;
+  document.addEventListener('keydown', () => { byKey = true; }, true);
+  const giveBack = e => { const c = e.target; if (!byKey && c.matches && c.matches('select, input[type=range]') && !c.closest('.export-dlg')) setTimeout(() => { if (document.activeElement === c) c.blur(); }, 0); };
+  document.addEventListener('change', giveBack);
+  document.addEventListener('pointerup', e => { if (e.target.matches && e.target.matches('input[type=range]')) giveBack(e); }, true);
   window.addEventListener('keydown', e => {
     if (e.code !== 'Tab' || e.ctrlKey || e.metaKey || e.altKey || !viewerHasFocus()) return;
+    const R = state.replay, flying = !!(R.view && R.view.cams && R.view.cams.flying);
+    if (e.shiftKey && !flying && !scores.shown) {
+      if (document.activeElement && document.activeElement !== document.body) return;
+      e.preventDefault();
+      fsFlash();                                       // (fullscreen: a hidden bar takes no focus)
+      R.playBtn.focus({ focusVisible: true });
+      keyFocus = true;
+      fsFlash();                                       // (and stays while the keyboard is on it)
+      return;
+    }
     e.preventDefault();
     scores.show();
   });
@@ -849,18 +981,22 @@ function init() {
   document.addEventListener('visibilitychange', () => { if (document.hidden) { scores.hide(); stepper.stop(); } });
   window.addEventListener('keydown', e => {
     const R = state.replay;
-    if (!R) return;
+    if (!R || $('viewer').hidden) return;              // (none, or kept out of sight while another demo loads)
+    if (document.querySelector('.export-3d.running')) return;      // (the keys would change the video: camera, X-Ray, chat, HUD)
     const tag = (document.activeElement && document.activeElement.tagName) || '';
     if (tag === 'INPUT' && document.activeElement.type !== 'checkbox' || tag === 'SELECT' || tag === 'TEXTAREA') return;
     // (a link's "Click to start" takes Space / Enter while it shows)
     const ls = document.querySelector('.link-start');
     if (ls && (e.code === 'Space' || e.code === 'Enter') && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); ls.click(); return; }
     if (e.code === 'Escape' && !$('details').hidden) { showDetails(false); return; }
+    if (e.code === 'Escape' && keyFocus && !document.activeElement.closest('[role=dialog], dialog')) { document.activeElement.blur(); return; }
     if (!$('details').hidden || e.ctrlKey || e.metaKey || e.altKey) return;
     if (R.view && R.view.capturesKeys && R.view.capturesKeys(e)) return;
     // Space on a focused button / link / row presses that control, it does not also play
     const ae = document.activeElement;
     if (e.code === 'Space' && ae && (tag === 'BUTTON' || tag === 'A' || ae.getAttribute('role') === 'button')) return;
+    // (a key held down: only the seeking and the speed go on - not the switches)
+    if (e.repeat && !/^(Arrow(Left|Right)|Comma|Period)$/.test(e.code) && !'-+='.includes(e.key)) { if (e.code === 'Space') e.preventDefault(); return; }
     if (e.code === 'Space') { e.preventDefault(); R.pb.toggle(); }
     else if ((e.code === 'ArrowLeft' || e.code === 'ArrowRight') && e.shiftKey) { e.preventDefault(); R.stepRound(e.code === 'ArrowLeft' ? -1 : 1); fsFlash(); }
     else if (e.code === 'ArrowLeft') { e.preventDefault(); R.pb.seek(R.pb.t - C2.mapConfig.SEEK_STEP_MS, -1); fsFlash(); }
@@ -887,7 +1023,7 @@ function init() {
   // a demo from another site: ?demoUrl=<https URL> (or #demoUrl=..., or cod4-demo's ?d=) - openLink, urlDemo.js
   $('share-btn').append(icon('link'));
   $('share-btn').addEventListener('click', copyLink);
-  $('progress-cancel').addEventListener('click', () => { if (state.download) state.download.abort(); });
+  $('progress-cancel').addEventListener('click', cancelLoad);
   state.pageLink = linkParams().has('demoUrl');
   window.addEventListener('hashchange', () => {
     const p = linkParams();
@@ -906,17 +1042,32 @@ function init() {
     try { url = new URL(demoUrl, location.href); } catch (err) { /* not a URL */ }
     if (!url || url.origin !== location.origin) fail('?demo= opens only a demo file on this site (a path such as demos/my.dm_1).');
     else {
-      const fileName = decodeURIComponent(url.pathname.split('/').pop()) || 'demo.dm_1';
-      reset();
-      const T = newTrack('Loading ' + fileName);
+      let fileName = url.pathname.split('/').pop();
+      try { fileName = decodeURIComponent(fileName); } catch (err) { /* a "%" that is no code: as it stands */ }
+      fileName = fileName || 'demo.dm_1';
+      beginLoad();
+      const loadId = ++state.loadId, ctrl = state.download = new AbortController(), T = newTrack('Loading ' + fileName);
       T.start('download');
-      fetch(url).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.blob(); })
-        .then(b => { T.end('download'); load(new File([b], fileName, { lastModified: Date.now() }), null, T); })
-        .catch(err => fail('Could not load ' + demoUrl + ': ' + err.message));
+      fetch(url, { signal: ctrl.signal }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.blob(); }).then(b => {
+        if (loadId !== state.loadId) return;           // (another demo was opened meanwhile)
+        state.download = null;
+        T.end('download');
+        load(new File([b], fileName, { lastModified: Date.now() }), null, T);
+      }).catch(err => {
+        if (loadId !== state.loadId) return;
+        state.download = null;
+        if (ctrl.signal.aborted) fail('Loading ' + fileName + ' was cancelled.', null, { title: '', note: true });
+        else fail('Could not load ' + demoUrl + ': ' + err.message);
+      });
     }
+  } else {
+    // (no demo in the address, but something the viewer does not know - a misspelt demoUrl: the start page says so)
+    const unknown = unknownParams(linkParams());
+    if (unknown.length) fail('Ignored in the address: ' + unknown.join(', ') + '. A link to a demo is ?demoUrl=<its https:// address>.', null, { title: '', note: true });
   }
   // the app is up: the loading indicator records the time and fades out (index.html)
   if (boot) boot.done();
+  ahead3d();
 }
 /* Fullscreen: the viewer (the view with its HUD, the player bar, the kill feed) as the browser's fullscreen element - the
  * rail, the sidebar and the status line hidden (css .viewer.fs), the view fills the screen. The player bar is over the view
@@ -928,13 +1079,16 @@ function init() {
 const FS_HIDE_MS = 2000, FS_IDLE_MS = 2000;
 const FS_ZONE_PX = 24;                // the bottom area: the bar's place and this much above it
 let fsFlash = () => {};               // shows the player bar for FS_HIDE_MS (setupFullscreen)
+/** whether the focus came to its control by the keyboard (:focus-visible as it got there), not by a click */
+let keyFocus = false;
 /** whether the keyboard is the viewer's: a demo shown, no match details or dialog open, the focus on the page, the
- *  view or a button - not in a form field (input, dropdown, text), a popover or a dialog */
+ *  view or a control that was clicked - not on one the keyboard went to, in a form field (input, dropdown, text), a
+ *  popover or a dialog */
 function viewerHasFocus() {
   if (!state.replay || $('viewer').hidden || !$('details').hidden || document.querySelector('.export-dlg')) return false;
   const a = document.activeElement;
   if (!a || a === document.body || a === document.documentElement) return true;
-  return !a.closest('input, select, textarea, [contenteditable], [role=dialog], dialog');
+  return !keyFocus && !a.closest('input, select, textarea, [contenteditable], [role=dialog], dialog');
 }
 const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement || null;
 function toggleFullscreen() {
@@ -958,7 +1112,8 @@ function setupFullscreen() {
   const isFs = () => vw.classList.contains('fs');
   // (a menu of the bar open - the speed menu, aria-expanded on its button - holds it too: it closes with the bar)
   const menuOpen = () => !!bar.querySelector('[aria-expanded="true"]');
-  const held = () => inZone || overBar || pressed || listOpen || menuOpen();
+  // (so does the keyboard's focus on one of its controls: it must be seen)
+  const held = () => inZone || overBar || pressed || listOpen || menuOpen() || (keyFocus && bar.contains(document.activeElement));
   // (the bar's controls keep the keyboard no longer than the bar shows: a dropdown with the focus takes the shortcuts)
   const hide = () => {
     hideTimer = 0;
@@ -1014,6 +1169,7 @@ function setupFullscreen() {
   window.addEventListener('blur', released);
   bar.addEventListener('change', e => { if (isFs() && e.target.tagName === 'SELECT') { listOpen = false; e.target.blur(); update(); } });
   bar.addEventListener('focusout', () => { listOpen = false; update(); });
+  bar.addEventListener('focusin', () => { if (keyFocus) fsFlash(); });
   // (a menu closed - chosen, Esc or a click elsewhere: the bar's usual time from then)
   new MutationObserver(update).observe(bar, { subtree: true, attributes: true, attributeFilter: ['aria-expanded'] });
   const sync = () => {

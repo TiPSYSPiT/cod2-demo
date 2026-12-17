@@ -214,7 +214,7 @@ export class FxPlayer {
         for (const [name, elems] of Object.entries(doc.effects || {})) this.defs.set(name, elems.map(prepare));
         this.buildEvents();
         return true;
-      }).catch(err => { console.warn('effects not available:', err.message); return false; });
+      }).catch(err => { if (err.name !== 'AbortError') console.warn('effects not available:', err.message); return false; });
     }
     return this.ready;
   }

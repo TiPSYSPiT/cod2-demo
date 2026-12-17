@@ -15,12 +15,13 @@
  * - the round clock: a HUD countdown (hud element "timer down") of the round length, created when the
  *   round goes live - in zPAM after the strat time (scr_sd_strat_time, players frozen; its own 6 s
  *   countdown right after the restart). Round start = the clock's end - the round length.
- * Without zPAM (stock S&D) every segment with a round win is a round. Other game types have no
- * rounds: the whole demo is "live". */
+ * Without zPAM (stock S&D) every segment with a round win or a draw is a round, and the last one the recording stops
+ * in. Game types without rounds (ROUNDLESS: their team scores count kills, flags, seconds): the whole demo is "live". */
 C2.define('rounds', function (C2) {
   'use strict';
   const { stripColors, parseInfostring } = C2.text;
   const K = C2.constants;
+  const ROUNDLESS = new Set(['dm', 'tdm', 'ctf', 'hq', 'htf']);
 
   /** a zPAM segment label -> {round: true, number, total (zPAM 3), mr, ot (an overtime round)} for a match round,
    *  {round: false, ot, rest} for the others ("Ready-up", "Timeout", "Bash"), null without a round number */
@@ -52,7 +53,7 @@ C2.define('rounds', function (C2) {
 
   /**
    * ctx: {commands (t relative, d decoded), csChanges (t relative), csInit (Map), teamScores (t relative),
-   *       restarts (relative), kills, teams (teams.js), endTime, attackSide, isSD, bombEvents}
+   *       restarts (relative), kills, teams (teams.js), endTime, attackSide, gametype, isSD, bombEvents}
    */
   function analyzeRounds(ctx) {
     const { commands, csChanges, csInit, kills, teams, endTime, attackSide, isSD } = ctx;
@@ -130,14 +131,16 @@ C2.define('rounds', function (C2) {
     const timeoutMsgs = msgs.filter(m => /called a time-?out/i.test(m.text) || /^timeout ready-?up/i.test(m.text)).map(m => m.t);
 
     const rounds = [];
-    for (const seg of segments) {
+    for (const seg of ROUNDLESS.has(ctx.gametype) ? [] : segments) {
       const inSeg = t => t >= seg.start && t < seg.end;
       // the label arrives ~0.3 s after the restart
       const label = zpam ? labelAt(Math.min(seg.end - 1, seg.start + 1500)) : null;
       const pl = label ? parseLabel(label) : null, m = pl && pl.round ? pl : null;
       const win = wins.find(w => inSeg(w.t));
-      if (zpam ? !m : !win) continue;
       const segMsgs = msgs.filter(x => inSeg(x.t));
+      // (stock S&D names no round: a draw has its message; the recording stopped in the last one)
+      const open = isSD && rounds.length > 0 && seg === segments[segments.length - 1];
+      if (zpam ? !m : !win && !open && !(isSD && segMsgs.some(x => /^MP_ROUNDDRAW/.test(x.text)))) continue;
       const segBomb = bomb.filter(b => inSeg(b.t));
       const r = {
         kind: 'round', zpamNumber: m ? m.number : null, zpamTotal: m ? m.total : null, overtime: !!(m && m.ot),
@@ -188,30 +191,37 @@ C2.define('rounds', function (C2) {
       halftimes.push(t);
     }
     halftimes.sort((a, b) => a - b);
+    const first = rounds.find(r => r.kind === 'round');
+    // the score at the start: the team scores before the first round (a recording that starts mid-match) - and before
+    // its win (started in the seconds between a win and the restart)
+    let initial = { A: 0, B: 0 };
+    if (first) {
+      let o = null;
+      for (const x of scoreObs) { if (x.t <= first.segStart + 1500 && !(first.end != null && x.t >= first.end)) o = x; else break; }
+      if (o) {
+        const aSide = teams.sideOf('A', first.segStart + 1500);
+        initial = { A: aSide === 'axis' ? o.axis : o.allies, B: aSide === 'axis' ? o.allies : o.axis };
+        if (first.zpamNumber === 1 && !first.overtime) initial = { A: 0, B: 0 };
+      }
+    }
     // numbering, halves, sides, score
     const rule = winRule(roundLabels);
+    // a recording started in an overtime: no label names the match's rounds - those played before that overtime from the
+    // score at the start (both teams had won the same number)
+    const otLabel = rule || !first || !first.overtime ? null : roundLabels.map(l => parseLabel(l.value)).find(l => l && l.ot && l.mr >= 1);
+    const before = otLabel ? initial.A + initial.B - (first.zpamNumber - 1) : 0;
+    const otStart = otLabel && before > 0 && before % 2 === 0 ? { mr: before / 2, ot: otLabel.mr, a: initial.A - before / 2, b: initial.B - before / 2 } : null;
+    const numbering = rule || otStart;
     // zPAM 4 numbers the rounds of each overtime 1 .. 2 * OT: on to the match's numbers (Round 1 of the first
     // overtime of an MR12 match = 25); a new overtime starts where its number drops
-    if (rule) {
+    if (numbering) {
       let period = 0, prevN = Infinity;
       for (const r of rounds) {
         if (!r.overtime || r.zpamNumber == null) { if (r.zpamNumber != null) prevN = Infinity; continue; }
         if (r.zpamNumber < prevN) period++;           // (a timeout replays the same number)
         prevN = r.zpamNumber;
         r.overtimeNumber = period;
-        r.zpamNumber = 2 * rule.mr + (period - 1) * 2 * rule.ot + r.zpamNumber;
-      }
-    }
-    const first = rounds.find(r => r.kind === 'round');
-    // the score at the start: the team scores before the first round (a recording that starts mid-match)
-    let initial = { A: 0, B: 0 };
-    if (first) {
-      let o = null;
-      for (const x of scoreObs) { if (x.t <= first.segStart + 1500) o = x; else break; }
-      if (o) {
-        const aSide = teams.sideOf('A', first.segStart + 1500);
-        initial = { A: aSide === 'axis' ? o.axis : o.allies, B: aSide === 'axis' ? o.allies : o.axis };
-        if (first.zpamNumber === 1) initial = { A: 0, B: 0 };
+        r.zpamNumber = 2 * numbering.mr + (period - 1) * 2 * numbering.ot + r.zpamNumber;
       }
     }
     const score = { A: initial.A, B: initial.B };
@@ -222,12 +232,12 @@ C2.define('rounds', function (C2) {
       if (r.kind === 'interrupted') { r.label = (r.zpamNumber != null ? r.zpamNumber : n + 1) + '*'; r.kind = 'aftermatch'; r.interrupted = true; }
       else if (r.kind === 'aftermatch') r.label = 'A';
       else { n++; r.number = r.zpamNumber != null ? r.zpamNumber : initial.A + initial.B + n; r.label = String(r.number); }
-      if (r.kind === 'round' && r.overtime && r.overtimeNumber !== otPeriod) { otPeriod = r.overtimeNumber; ot = { a: 0, b: 0 }; }
+      if (r.kind === 'round' && r.overtime && r.overtimeNumber !== otPeriod) { ot = otStart && otPeriod == null ? { a: otStart.a, b: otStart.b } : { a: 0, b: 0 }; otPeriod = r.overtimeNumber; }
       if (r.kind === 'round' && r.winnerTeam) {
         score[r.winnerTeam]++;
         if (r.overtime && ot) ot[r.winnerTeam === 'A' ? 'a' : 'b']++;
         const otNow = r.overtime ? ot : null;
-        if (rule && decidedAt == null && (isDecided(rule, score.A, score.B, otNow) || (r.zpamTotal && r.zpamNumber >= r.zpamTotal))) { decidedAt = r.end; r.decidesMatch = true; }
+        if (numbering && decidedAt == null && (isDecided(numbering, score.A, score.B, otNow) || (r.zpamTotal && r.zpamNumber >= r.zpamTotal))) { decidedAt = r.end; r.decidesMatch = true; }
       }
       r.scoreAfter = { A: score.A, B: score.B };
       const sideA = teams.sideOf('A', r.start + 1);
@@ -291,8 +301,8 @@ C2.define('rounds', function (C2) {
       }
       if (!phases.length) push('warmup', 0, null);
     }
-    return { rounds, halftimes, halftimeFromSound: false, bomb, bombRejected: [], status: msgs, restarts,
-      finalScore: score, initialScore: initial, serverScore, lastRoundEnd: lastWin ? lastWin.t : null,
+    return { rounds, halftimes, bomb, status: msgs, restarts,
+      finalScore: score, initialScore: initial, serverScore,
       phases, matchStart, matchEnd, matchEndSource: matchEnd != null ? 'win rule' : null, matchDecided: decidedAt != null,
       winRule: rule, zpam };
   }
@@ -303,5 +313,8 @@ C2.define('rounds', function (C2) {
     return best ? best.phase : 'live';
   }
 
-  C2.rounds = { analyzeRounds, phaseAt, parseLabel, winRule, isDecided };
+  /** the demo's game type counts rounds (else there is no score in rounds to show) */
+  const hasRounds = d => d.rounds.length > 0 || d.meta.isSearchAndDestroy;
+
+  C2.rounds = { analyzeRounds, phaseAt, hasRounds, parseLabel, winRule, isDecided };
 });

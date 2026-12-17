@@ -225,8 +225,8 @@ export class InspectLayer {
     if (this.state !== 'ready') { if (this.state === 'idle') this.load(); return null; }
     const gl = this.gl, c = this.canvas, W = r.canvas.width, H = r.canvas.height, Lk = this.look;
     const m = r.matrix();
-    const key = [W, H, m.a, m.b, m.c, m.d, m.e, m.f, m.kz, r.cam.zRef, r.cam.yaw, r.cam.tilt, JSON.stringify(Lk)].join('|');
-    if (key === this.key && !gl.isContextLost()) return c;
+    const key = [W, H, m.a, m.b, m.c, m.d, m.e, m.f, m.kz, r.cam.zRef, r.cam.yaw, r.cam.tilt, ...Object.values(Lk)], last = this.key;
+    if (last && last.length === key.length && key.every((x, i) => x === last[i]) && !gl.isContextLost()) return c;
     this.key = key;
     if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
     const M = this.clipMatrix(r), u = this.u, roof = Lk.roof == null ? 1e9 : Lk.roof;

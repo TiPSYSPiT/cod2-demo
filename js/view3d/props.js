@@ -31,12 +31,13 @@ const LIGHT_GAIN = 2, LIT_GAIN = 2.6;
 const DEG = Math.PI / 180;
 
 export class Props {
-  /** dir: maps3d/<map>/, opts {gametype} -> Props | null when the map has no exported props */
+  /** dir: maps3d/<map>/, opts {gametype, meta, signal} -> Props | null when the map has no exported props; throws when they
+   *  could not be loaded */
   static async load(dir, opts = {}) {
     let info = null;
-    try { info = await fetchJSON(dir + 'props.json'); } catch (err) { return null; }
+    try { info = await fetchJSON(dir + 'props.json', { signal: opts.signal }); } catch (err) { if (err.status === 404) return null; throw err; }
     if (!info || !info.instances || !info.instances.length) return null;
-    const buf = info.byteLength ? await fetchBinary(dir + info.file, { expected: info.byteLength }) : new ArrayBuffer(0);
+    const buf = info.byteLength ? await fetchBinary(dir + info.file, { expected: info.byteLength, signal: opts.signal }) : new ArrayBuffer(0);
     return new Props(info, buf, opts);
   }
 
@@ -80,7 +81,6 @@ export class Props {
     const m4 = new THREE.Matrix4(), col = new THREE.Color();
     const matrixOf = a => m4.set(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], 0, 0, 0, 1);
     const hidden = new THREE.Matrix4().makeScale(0, 0, 0);
-    this.triangles = 0;
     this.lodModels = [];              // the models switched by distance: {list, dists, levels: [[mesh]], level, shown, mats, col, grid}
     this.lodDirty = true;
     info.models.forEach((m, mi) => {
@@ -101,7 +101,10 @@ export class Props {
       if (G.tangent) geo.setAttribute('cTangent', new THREE.BufferAttribute(checkedView(Int8Array, buf, G.tangent.offset, G.tangent.length, 'props.bin'), 4, true));
       const index = checkedView(Uint32Array, buf, G.index.offset, G.index.length / 4, 'props.bin');
       for (const g of groups) {
-        const sub = geo.clone();
+        // (the surfaces share the model's vertices: one copy on the page and on the GPU - each its own indices and, with the
+        // light grid, its own instance attributes)
+        const sub = new THREE.BufferGeometry();
+        for (const k of Object.keys(geo.attributes)) sub.setAttribute(k, geo.attributes[k]);
         sub.setIndex(new THREE.BufferAttribute(index.subarray(g.start, g.start + g.count), 1));
         const opts = { side: g.doubleSided ? THREE.DoubleSide : THREE.FrontSide, forceSinglePass: true };      // (forceSinglePass: mapLoader.js)
         const tex = texture(g.texture);
@@ -120,7 +123,6 @@ export class Props {
           if (!lv) {
             meshes.push(mesh);
             if (g.part === 'aim') aimMeshes.push(mesh);
-            this.triangles += g.count / 3 * list.length;
           }
           continue;
         }
@@ -158,7 +160,6 @@ export class Props {
         if (!lv) {
           meshes.push(mesh);
           if (g.part === 'aim') aimMeshes.push(mesh);
-          this.triangles += g.count / 3 * list.length;
         }
       }
       return levelMeshes;
@@ -321,6 +322,7 @@ export class Props {
           mesh.instanceColor.needsUpdate = true;
         }
         mesh.count = idx.length;
+        mesh.visible = idx.length > 0;                // (without a placement at this LOD: no work for the renderer)
         mesh.instanceMatrix.needsUpdate = true;
       }
     }

@@ -100,7 +100,7 @@
         name.addEventListener('click', edit);
         name.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); edit(); } });
         return el('span', { class: 'score-team ' + cls },
-          live.flags[t.key] = el('span', { class: 'faction-slot' }),
+          app.teamMark(t.key), live.flags[t.key] = el('span', { class: 'faction-slot' }),
           name, t.nameHeuristic && !t.renamed ? approx(note) : null);
       };
       const halves = [];
@@ -125,6 +125,7 @@
       const showFinal = (on, user = false) => {
         finalLine.hidden = !on;
         toggle.textContent = on ? 'Hide final score' : 'Show final score';
+        toggle.setAttribute('aria-expanded', String(on));
         if (user) try { localStorage.setItem(FINAL_KEY, on ? 'on' : 'off'); } catch (err) { /* not stored */ }
       };
       toggle.onclick = () => showFinal(finalLine.hidden, true);
@@ -166,7 +167,7 @@
       snapshotCard(d),
       card('Server name', m.hostname ? coloured(m.hostname) : na('no sv_hostname in the serverinfo'), m.serverVersion || null),
       card('Demo POV', m.povClient != null ? app.playerNode(m.povClient) : na('no recording client number'), m.povClient != null ? 'client ' + m.povClient : null),
-      card('Length', fmtTime(m.durationMs), (m.stats ? m.stats.snapshots.toLocaleString('en') + ' snapshots' : '')),
+      card('Length', fmtTime(m.recordedMs), (m.stats ? m.stats.snapshots.toLocaleString('en') + ' snapshots' : '')),
       card('Record date', date, null)
     );
     // the rules: the server's settings in the demo (serverinfo, the dvars it announces, zPAM's client dvars)

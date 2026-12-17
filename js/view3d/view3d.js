@@ -4,12 +4,12 @@
  * lighting, characters, effects and sound - see PLAN.md). */
 import * as THREE from 'three';
 import '../c2/ui/killfeed.js';
-import { loadWorld, groundPlane, resolveMap, textureArrivals, textureCount, texturesIn, cullWorldGroups, reloadTextures, releaseStandins, gameFog, setMaxAnisotropy, setCompressedSupport } from './mapLoader.js';
+import { loadWorld, groundPlane, resolveMap, takeLists, startTextures, textureArrivals, textureCount, texturesIn, cullWorldGroups, reloadTextures, releaseStandins, gameFog, setMaxAnisotropy, setCompressedSupport } from './mapLoader.js';
 import { LightProbe } from './lightProbe.js';
 import { Actors, EYE, stanceOf } from './actors.js';
 import { Effects } from './effects.js';
 import { FxPlayer } from './fx.js';
-import { Cameras } from './cameras.js';
+import { Cameras, FREE_FOV } from './cameras.js';
 import { CAMERA_KEY as CAM_KEY, KEYS, HUD_KEY, DEFAULTS, displayValue, clearOptions } from '../app/defaults.js';
 import { Props } from './props.js';
 import { Sky } from './sky.js';
@@ -21,7 +21,8 @@ import { MapMarks } from './mapMarks.js';
 import { ModelBatches } from './modelBatch.js';
 import { frameOf } from './actors.js';
 import { CharacterLibrary } from './characters.js';
-import { prefetch } from './data.js';
+import { prefetch, dropAhead, STOPPED } from './data.js';
+export { warmLists } from './mapLoader.js';
 import { InfoHint, fadeHint, holdHint, dropHint } from '../app/infoHint.js';
 import { CookieShadows, COOKIE_LAYER, WORLD_LAYER } from './shadows.js';
 import { LightGrid } from './lightGrid.js';
@@ -78,6 +79,8 @@ const HUD_TITLES = {
  *  the world, its objects, light grid, collision and sky, the characters - what the view's load() asks for first.
  *  Each loader takes its response over (data.js prefetch); the textures follow when the world is built. */
 export async function prefetch3d(map) {
+  dropAhead();
+  takeLists();
   const name = await resolveMap(map).catch(() => null);
   if (!name) return;
   const dir = 'maps3d/' + name + '/', C = 'maps3d/_characters/';
@@ -92,6 +95,8 @@ export async function prefetch3d(map) {
   json(dir + 'props.json').then(i => { if (i && i.byteLength && i.file) prefetch(dir + i.file); });
   for (const k of ['models.json', 'anims.json']) json(C + k).then(i => { if (i && i.file) prefetch(C + i.file); });
 }
+
+const IDLE_MS = 8;             // (prepareIdle: the longest piece of work at a time)
 
 export class View3D {
   constructor(replay, container) {
@@ -122,6 +127,10 @@ export class View3D {
     this.step = k => { const T = this.R.loadTrack; return T && T.has(k) ? T : null; };
     if (this.step('code3d')) this.step('code3d').end('code3d');
     this.info.set('Loading the 3D map …', { open: !this.step('world') });
+    // the map's downloads, stopped when another demo opens (destroy); the parts that did not load (notLoaded)
+    this.downloads = new AbortController();
+    startTextures(this.downloads.signal);
+    this.missing = new Map();
     this.camHint = el('div', { class: 'cam-hint', hidden: true });
     this.stage.append(this.camHint);
     // sound wanted but the browser holds it back (no interaction yet, e.g. ?demo=): a click anywhere starts it
@@ -130,7 +139,7 @@ export class View3D {
 
     const scene = this.scene = new THREE.Scene();
     scene.background = new THREE.Color(0x0b0b0c);
-    this.camera = new THREE.PerspectiveCamera(65, 1, 4, 80000);
+    this.camera = new THREE.PerspectiveCamera(FREE_FOV, 1, 4, 80000);
     // the world is lit by its lightmaps; these lights only shade the players, props and lightmap-less parts
     this.hemi = new THREE.HemisphereLight(0xdde6f0, 0x3a3328, 1.7);
     this.hemi.position.set(0, 0, 1);
@@ -147,7 +156,7 @@ export class View3D {
     // (the gunner's pose: the gun's aim relative to its stand - while the use fades out too: the demo's legs still
     // hold the gunner blend for a sample or two after leaving, and without the gun's aim it fell to the stance pose)
     this.actors.turretAim = (cl, t, s) => this.turretOf(cl, t, s);
-    this.actors.onLoaded = () => { this.R.invalidate(); this.needsRender = true; this.compileAhead(); if (this.actors.failed) this.playersSel.parentNode.title = 'The player models are not exported (cod2-assets: scripts/export_viewer.py --only characters)'; };
+    this.actors.onLoaded = () => { this.R.invalidate(); this.needsRender = true; this.compileAhead(); if (this.actors.failed) this.playersFailed(); this.prepareIdle(); };
     this.effects = new Effects(scene, this.labels, this.M);
     // the game's particle effects (fx.js): explosions, smoke, impacts, muzzle flashes
     this.fx = new FxPlayer(scene, this.M);
@@ -210,11 +219,17 @@ export class View3D {
       if (!this.redrawTimer) this.redrawTimer = setTimeout(() => { this.redrawTimer = null; if (this.visible) this.R.invalidate(); }, 100);
     };
     // (a decoded texture on the GPU as it arrives - its ImageBitmap closed then: mapLoader.js loadTexture)
+    this.onTextureFail = textureArrivals.onFail = again => {
+      const list = (this.missing.get('textures') || { list: [] }).list;
+      list.push(again);
+      this.notLoaded('textures', list.length === 1 ? 'a texture' : list.length + ' textures', () => { for (const f of list) f(); }, { list });
+    };
     this.uploadTexture = textureArrivals.upload = t => { try { this.renderer.initTexture(t); } catch (err) { /* uploaded at its first draw */ } };
     // a lost WebGL context: no frames until it is back and the released textures are decoded again (mapLoader.js)
     const cv = this.renderer.domElement;
     this.onContextLost = () => { this.contextHold = true; };
     this.onContextRestored = () => {
+      this.xray.reset();
       reloadTextures().finally(() => { this.contextHold = false; this.shadows.invalidate(); this.R.invalidate(); this.needsRender = true; });
     };
     cv.addEventListener('webglcontextlost', this.onContextLost);
@@ -247,22 +262,24 @@ export class View3D {
     this.resizeObs.observe(this.stage);
     this.loop = this.loop.bind(this);
     this.last = null;
-    this.load();
+    this.parts = [];                        // (what loads beside the map: the light, the sky - the video export waits for it)
+    this.loaded = this.load();
   }
 
   /* ---------- map ---------- */
-  async load() {
+  async load(again = false) {
     const M = this.M, map = M.d.meta.map;
     if (this.step('world')) this.step('world').start('world');
     this.texBase = { ...textureCount };                      // (the Textures step: the map's own, asked from here on)
-    let name = null;
-    try { name = await resolveMap(map); } catch (err) { name = null; }
+    let name = null, noList = null;
+    takeLists();
+    try { name = await resolveMap(map); } catch (err) { noList = err; }
     // (closed meanwhile - another demo was opened while this one's map loaded: nothing more is fetched or built for it)
     if (this.destroyed) return;
     setMaxAnisotropy(this.renderer.capabilities.getMaxAnisotropy());
     if (name) {
       try {
-        const w = await loadWorld(name, { onProgress: f => {
+        const w = await loadWorld(name, { signal: this.downloads.signal, onProgress: f => {
           const T = this.step('world');
           this.info.set('Loading the 3D map ' + name + ' … ' + Math.round(f * 100) + ' %', { open: !T });
           if (T) T.progress('world', f, Math.round(f * 100) + ' %');
@@ -293,10 +310,7 @@ export class View3D {
         if (new URLSearchParams(location.search).get('cull') !== 'off') cullWorldGroups(this.scene, w.mesh);   // (?cull=off: the whole world drawn)
         this.shadows.invalidate();
         this.scene.background = new THREE.Color(0x8ea2b4);
-        if (w.info.sky) Sky.load('maps3d/' + name + '/', w.info.sky).then(sky => {
-          if (!sky || this.world !== w || this.destroyed) return;
-          this.sky = sky; this.scene.add(sky.mesh); this.needsRender = true;
-        }).catch(err => console.warn('sky not loaded:', err));
+        this.loadSky(w, name);
         // the fog of the map's script (setExpFog / setCullFog, world.json; none on the competitive versions);
         // data exported before it: a light haze far out as before
         const b = w.info.bounds;
@@ -321,41 +335,10 @@ export class View3D {
         this.mapMarks = new MapMarks(this.scene, w.entities);
         try { this.fx.probe = this.actors.probe = new LightProbe(w, w.lightScale); } catch (err) { console.warn('light probe:', err); }
         // the models' light: the map's light grid (lightGrid.js), when exported
-        LightGrid.load('maps3d/' + name + '/', w.info).then(g => {
-          if (this.step('light')) this.step('light').end('light', g ? '' : 'none');
-          if (!g || this.world !== w || this.destroyed) return;
-          g.apply();
-          this.actors.grid = g;
-          this.viewmodel.setGrid(g);
-          this.fx.modelBatches.setGrid(g);
-          this.items.setGrid(g);
-          if (this.props) this.props.applyGrid(g);
-          this.compileAhead();
-          this.R.invalidate(); this.needsRender = true;
-        }).catch(err => { console.warn('light grid not loaded:', err); if (this.step('light')) this.step('light').end('light', 'not loaded'); });
+        this.loadLight(w, name);
         // the map's static models (misc_model): props.js, when exported
-        try {
-          this.props = await Props.load('maps3d/' + name + '/', { gametype: M.d.meta.gametype, meta: M.d.meta });
-          if (this.destroyed) return;
-          if (this.props && this.world === w) {
-            for (const p of this.props.exploderParts) this.exploders.add(p.site, p.show, p.apply);
-            // the mounted MGs' aim from the demo (DemoData.turrets), matched to the placements by their origin
-            this.turretAims = [];
-            for (const r of M.d.turrets || []) {
-              const p = this.props.turrets.find(q => Math.hypot(q.origin[0] - r.x, q.origin[1] - r.y, q.origin[2] - r.z) < 4);
-              if (p) this.turretAims.push({ track: r, prop: p, pitch: null, yaw: null });
-            }
-            this.turretByTrack = new Map(this.turretAims.map(a => [a.track, a]));
-            if (this.t != null) this.aimTurrets(this.t);
-            this.scene.add(this.props.group);
-            this.shadows.invalidate();
-            if (this.actors.grid) this.props.applyGrid(this.actors.grid);
-            this.propsSel.value = this.props.setMode(displayValue('props'));
-            this.propsRow.hidden = false;
-            this.compileAhead();
-          }
-          if (this.step('props')) this.step('props').end('props', this.props ? '' : 'none');
-        } catch (err) { console.warn('props not loaded:', err); if (this.step('props')) this.step('props').end('props', 'not loaded'); }
+        await this.loadProps(w, name);
+        if (this.destroyed) return;
         // (the map's and the props' textures asked for: the step ends when none is on its way any more)
         texturesIn(60000).then(() => { if (this.step('textures')) { this.texProgress(); this.step('textures').end('textures'); } });
         this.mapName = name;
@@ -374,14 +357,22 @@ export class View3D {
           }).catch(err => console.warn('sounds not loaded:', err));
         }
       } catch (err) {
+        if (this.destroyed) return;
         console.error(err);
         this.fallback('The 3D map data for ' + name + ' could not be loaded (' + err.message + ').');
+        if (err.status !== 404) this.notLoaded('map', 'the 3D map', () => this.loadAgain());
       }
+    } else if (noList) {
+      this.fallback('The list of the 3D maps could not be loaded (' + noList.message + ').');
+      this.notLoaded('map', 'the 3D map', () => this.loadAgain());
     } else {
       // (for visitors; the developer's hint goes to the console)
       this.fallback('This site has no 3D data for ' + (map || 'this map') + '.');
       console.info('No maps3d/ data for "' + map + '": export it with cod2-assets: scripts/export_viewer.py --only maps (README).');
     }
+    this.needsRender = true;
+    this.R.invalidate();
+    if (again) return;                                       // (the camera stays where it is)
     // start the camera over the area the players used
     const b = M.bbox;
     if (b) this.cams.frame({ mins: [b.minX, b.minY, M.zRange[0]], maxs: [b.maxX, b.maxY, M.zRange[1]] });
@@ -394,7 +385,112 @@ export class View3D {
       fadeHint(this.camHint);
     }
     this.needsRender = true;
-    this.R.invalidate();
+  }
+  /** "Try again" for the map: the stand-in ground goes, the load runs anew */
+  loadAgain() {
+    if (this.ground) { this.scene.remove(this.ground); this.ground.traverse(o => { if (o.geometry) { o.geometry.dispose(); o.material.dispose(); } }); this.ground = null; }
+    this.fellBack = false;
+    this.loaded = this.load(true);
+  }
+  loadSky(w, name) {
+    if (w.info.sky) this.parts[0] = Sky.load('maps3d/' + name + '/', w.info.sky, this.downloads.signal).then(sky => {
+      if (!sky) return;
+      if (this.world !== w || this.destroyed) { sky.dispose(); return; }
+      this.sky = sky; this.scene.add(sky.mesh); this.needsRender = true;
+    }).catch(err => { if (this.destroyed) return; console.warn('sky not loaded:', err); this.notLoaded('sky', 'the sky', () => this.loadSky(w, name)); });
+  }
+  /** the light grid (lightGrid.js), when exported */
+  loadLight(w, name) {
+    this.parts[1] = LightGrid.load('maps3d/' + name + '/', w.info, this.downloads.signal).then(g => {
+      if (this.step('light')) this.step('light').end('light', g ? '' : 'none');
+      if (!g || this.world !== w || this.destroyed) return;
+      g.apply();
+      this.actors.grid = g;
+      this.viewmodel.setGrid(g);
+      this.fx.modelBatches.setGrid(g);
+      this.items.setGrid(g);
+      if (this.props) this.props.applyGrid(g);
+      this.compileAhead();
+      this.R.invalidate(); this.needsRender = true;
+    }).catch(err => {
+      if (this.destroyed) return;
+      console.warn('light grid not loaded:', err);
+      if (this.step('light')) this.step('light').end('light', 'not loaded');
+      this.notLoaded('light', 'the light on players and objects', () => this.loadLight(w, name));
+    });
+  }
+  /** the map's static models (props.js), when exported */
+  async loadProps(w, name) {
+    const M = this.M;
+    try {
+      const props = await Props.load('maps3d/' + name + '/', { gametype: M.d.meta.gametype, meta: M.d.meta, signal: this.downloads.signal });
+      if (this.destroyed) return;
+      this.props = props;
+      if (props && this.world === w) {
+        for (const p of props.exploderParts) this.exploders.add(p.site, p.show, p.apply);
+        // the mounted MGs' aim from the demo (DemoData.turrets), matched to the placements by their origin
+        this.turretAims = [];
+        for (const r of M.d.turrets || []) {
+          const p = props.turrets.find(q => Math.hypot(q.origin[0] - r.x, q.origin[1] - r.y, q.origin[2] - r.z) < 4);
+          if (p) this.turretAims.push({ track: r, prop: p, pitch: null, yaw: null });
+        }
+        this.turretByTrack = new Map(this.turretAims.map(a => [a.track, a]));
+        if (this.t != null) this.aimTurrets(this.t);
+        this.scene.add(props.group);
+        this.shadows.invalidate();
+        if (this.actors.grid) props.applyGrid(this.actors.grid);
+        this.propsSel.value = props.setMode(displayValue('props'));
+        this.propsRow.hidden = false;
+        this.compileAhead();
+        this.needsRender = true;
+        if (this.mapName) this.updateHint();               // (loaded at a second try)
+      }
+      if (this.step('props')) this.step('props').end('props', props ? '' : 'none');
+    } catch (err) {
+      if (this.destroyed) return;
+      console.warn('props not loaded:', err);
+      if (this.step('props')) this.step('props').end('props', 'not loaded');
+      this.notLoaded('props', "the map's objects", () => this.loadProps(w, name));
+    }
+  }
+  /** the players' poses for the seeks to come (controllers.js: checkpoints), a few ms at a time while the browser is idle */
+  prepareIdle() {
+    if (this.idle || this.posesReady || !this.visible || !this.actors.libReady || !window.requestIdleCallback) return;
+    this.idle = requestIdleCallback(dl => {
+      this.idle = 0;
+      if (this.destroyed || !this.visible) return;             // (show() goes on)
+      const t0 = performance.now();
+      this.posesReady = this.actors.controllers.prepare(() => dl.timeRemaining() > 2 && performance.now() - t0 < IDLE_MS);
+      this.prepareIdle();
+    });
+  }
+  /** the player models did not load: the capsules stay */
+  playersFailed() {
+    const err = this.characters.error, none = err && err.status === 404;
+    this.playersSel.parentNode.title = none ? 'The player models are not exported (cod2-assets: scripts/export_viewer.py --only characters)' : 'The player models could not be loaded';
+    if (!none) this.notLoaded('players', 'the player models', () => { this.characters.ready = null; this.playersSel.parentNode.title = ''; this.actors.setMode('models'); });
+  }
+
+  /* ---------- what did not load ---------- */
+  /** a part that did not load after its retries: one message over the view names them all, "Try again" asks for each again */
+  notLoaded(key, label, again, more = {}) {
+    if (this.destroyed) return;
+    this.missing.set(key, { label, again, ...more });
+    if (!this.missingTimer) this.missingTimer = setTimeout(() => { this.missingTimer = 0; this.showMissing(); }, 500);
+  }
+  showMissing() {
+    if (this.missingToast) this.missingToast.remove();
+    this.missingToast = null;
+    if (this.destroyed || !this.missing.size) return;
+    const names = [...this.missing.values()].map(m => m.label), last = names.pop();
+    const again = () => {
+      const list = [...this.missing.values()];
+      this.missing.clear();
+      this.showMissing();
+      for (const m of list) m.again();
+    };
+    this.missingToast = this.R.app.toast(el('span', null, 'Not loaded, the download was interrupted: ' + (names.length ? names.join(', ') + ' and ' : '') + last + '. ',
+      el('button', { class: 'link-btn', type: 'button', onclick: again }, 'Try again')), 0, 'banner-warn not-loaded');
   }
 
   /** the Textures step: arrived of asked since the world came */
@@ -410,6 +506,7 @@ export class View3D {
     const T = this.R.loadTrack;
     if (T) T.skip(['world', 'shaders', 'textures', 'props', 'light'], 'no 3D data');
     const g = groundPlane(this.M);
+    this.ground = g.group;
     this.scene.add(g.group);
     this.scene.background = new THREE.Color(0x4a4d55);       // (a dull sky: the players and the grid stand out)
     this.info.set(text + ' Showing a grid as the ground.', { warn: true });
@@ -440,10 +537,13 @@ export class View3D {
     this.soundRows = el('div', { class: 'grp', hidden: true }, el('h4', null, 'Sound'),
       switchRow('Game sounds', this.soundBtn, { title: 'The game\'s sounds with the replay: shots, footsteps, impacts, explosions, the announcer (heard at the camera)', small: this.soundNote }),
       el('label', { class: 'sw' }, el('span', { class: 'sw-l' }, 'Volume'), this.soundVol));
-    const arm = () => { if (this.soundWanted && this.sounds && this.visible && !this.sounds.enabled) this.setSound(true); };
-    window.addEventListener('pointerdown', arm, { capture: true });
+    // the browser holds the sound back until the page is used: a click, a key or a touch starts it (a touch counts from its
+    // end: pointerup / touchend) - cod4-demo's
+    const arm = () => { const S = this.sounds; if (this.soundWanted && S && this.visible && !(S.enabled && S.ctx && S.ctx.state === 'running')) this.setSound(true); };
+    const ARM_EVENTS = ['pointerdown', 'pointerup', 'keydown', 'touchend'];
+    for (const ev of ARM_EVENTS) window.addEventListener(ev, arm, { capture: true });
     this.soundHint.addEventListener('click', arm);
-    this.offArm = () => window.removeEventListener('pointerdown', arm, { capture: true });
+    this.offArm = () => { for (const ev of ARM_EVENTS) window.removeEventListener(ev, arm, { capture: true }); };
     this.killfeedBox = el('input', { type: 'checkbox', onchange: e => this.setKillfeed(e.target.checked, true) });
     this.headIconsBox = el('input', { type: 'checkbox', onchange: e => this.setHeadIcons(e.target.checked, true) });
     this.tracersBox = el('input', { type: 'checkbox', onchange: e => this.setTracers(e.target.checked, true) });
@@ -470,16 +570,16 @@ export class View3D {
       { key: 'display', title: 'Display', hint: '3D only', icon: 'sliders', node: el('div', { class: 'pop-body' },
         el('div', { class: 'grp' },
           selectRow('Players', this.playersSel, 'Player display: capsules, or the real character models (body, head and helmet from the demo, animated with the game\'s animations the demo sends)'),
-          selectRow('X-Ray', this.xraySel, 'Living players behind walls and props as a silhouette in the team colour (key X); "Player + name" also shows every name, with a badge when the player is out of sight'),
+          selectRow('X-Ray', this.xraySel, 'Living players behind walls and props as a silhouette in the team colour (key X); "Players + names" also shows every name, with a badge when the player is out of sight'),
           this.propsRow,
-          selectRow('Effects', this.fxSel, 'Explosions, smoke grenades, bullet impacts and muzzle flashes: the game\'s own particle effects, or simple markers'),
-          switchRow('Kill feed', this.killfeedBox, { title: 'The kills and bomb plants / defuses of the last ' + CFG.EXPORT.KILLFEED_MS / 1000 + ' s over the view, with the weapon icons, in every camera. On, it switches the game\'s kill feed (Camera, First person HUD) off' }),
-          switchRow('Bullet tracers', this.tracersBox, { title: "The game's bullet tracers as the server set them (cg_tracer*: zPAM gives every bullet one, 1000 units long at 20000 units/s; else 40 %, 160 units at 4500 units/s): a short streak flying from the muzzle, gone at the impact" }),
-          switchRow('Enemy names', this.enemyNamesBox, { title: "The names over the enemies of the player you watch (first person) or select - the game never shows them (only a teammate's name under the crosshair); teammates' names follow Layers, Names. X-Ray Player + name shows every name" }),
           switchRow('View lines', this.viewLinesBox, { title: "A thin line in the team colour from each player's eyes along their view direction (with the real pitch)" }),
           switchRow('Player rings', this.ringsBox, { title: 'A ring in the team colour on the ground under each player model (the selected player keeps their own orange ring)' }),
+          switchRow('Enemy names', this.enemyNamesBox, { title: "The names over the enemies of the player you watch (first person) or select - the game never shows them (only a teammate's name under the crosshair); teammates' names follow Layers, Names. X-Ray Players + names shows every name" }),
+          switchRow('Kill feed', this.killfeedBox, { title: 'The kills and bomb plants / defuses of the last ' + CFG.EXPORT.KILLFEED_MS / 1000 + ' s over the view, with the weapon icons, in every camera. On, it switches the game\'s kill feed (Camera, First person HUD) off' }),
           switchRow('Grenades and dropped weapons', this.itemsBox, { title: "The grenades in flight (their own model, spinning as the demo has it) and the weapons on the ground (a dying player drops his gun and a grenade), where the demo's entities have them" }),
           switchRow('Shell casings', this.casingsBox, { title: "The cases each shot ejects (bolt-action rifles and the shotgun: when the bolt is worked), the game's shell eject effect at the gun's ejection port; as in the game only near the camera (rifles 100 units, pistols 250)" }),
+          switchRow('Bullet tracers', this.tracersBox, { title: "The game's bullet tracers as the server set them (cg_tracer*: zPAM gives every bullet one, 1000 units long at 20000 units/s; else 40 %, 160 units at 4500 units/s): a short streak flying from the muzzle, gone at the impact" }),
+          selectRow('Effects', this.fxSel, 'Explosions, smoke grenades, bullet impacts and muzzle flashes: the game\'s own particle effects, or simple markers'),
           switchRow('Head icons', this.headIconsBox, { title: "The game's icons over the players' heads: the team icon the server gives them, the talk balloon while a teammate talks (voice chat), the connection-problem icon. In first person as that player sees them (teammates only), in the other cameras all" }),
           switchRow('Shadows', this.shadowsBox, { title: 'Soft shadows of the players and corpses on the ground, along the sun (as the game\'s character shadows; the world\'s own shadows are in its lightmaps)' })),
         this.soundRows,
@@ -626,7 +726,6 @@ export class View3D {
     if (user) { sessionSet(ENEMY_NAMES_KEY, on ? 'on' : 'off'); this.R.invalidate(); }
   }
   setTracers(on, user = false) {
-    this.tracersOn = on;
     this.tracers.enabled = on;
     this.tracersBox.checked = on;
     if (user) sessionSet(TRACERS_KEY, on ? 'on' : 'off');
@@ -699,7 +798,7 @@ export class View3D {
     if (!w) return;
     const k = n => (n / 1000).toFixed(0) + 'k';
     const p = this.props;
-    const propsText = !p ? 'no props exported' : p.mode === 'off' ? 'props off' : p.instanceCount + ' props (' + p.modelCount + ' models' +
+    const propsText = !p ? (this.missing.has('props') ? 'props not loaded' : 'no props exported') : p.mode === 'off' ? 'props off' : p.instanceCount + ' props (' + p.modelCount + ' models' +
       (p.fallbackModels.length ? ', ' + p.fallbackModels.length + ' as boxes' : '') + ')';
     this.info.set('Map: ' + this.mapName + ' (' + k(w.info.triangleCount) + ' world triangles, ' + propsText + '; loaded in ' +
       (w.worldMs / 1000).toFixed(1) + ' s). Extracted from the game files (' + (w.info.archive || 'iwd') + ').' +
@@ -712,26 +811,38 @@ export class View3D {
   }
   capturesKeys(e) {
     if (!this.visible) return false;
-    if (e.code === 'KeyX') { const i = XRAY_MODES.findIndex(m => m[0] === this.xrayMode); this.setXray(XRAY_MODES[(i + 1) % XRAY_MODES.length][0], true); return true; }
+    if (e.code === 'KeyX' && !e.shiftKey) { if (e.repeat) return true; const i = XRAY_MODES.findIndex(m => m[0] === this.xrayMode); this.setXray(XRAY_MODES[(i + 1) % XRAY_MODES.length][0], true); return true; }
     return this.cams.captureKey(e);
   }
 
   /* ---------- show / hide / size ---------- */
   show() {
-    this.visible = true; this.stage.hidden = false; this.resize(); this.needsRender = true; this.last = null; requestAnimationFrame(this.loop);
+    this.visible = true; this.stage.hidden = false; this.resize(false); this.needsRender = true; this.last = null;
+    // (one loop, also when the view was hidden and is shown again within the same frame)
+    cancelAnimationFrame(this.frameReq);
+    this.frameReq = requestAnimationFrame(this.loop);
     if (this.sounds && this.soundWanted) this.setSound(true);
+    this.prepareIdle();
   }
-  hide() { this.visible = false; this.stage.hidden = true; if (this.sounds && this.sounds.enabled) this.sounds.enable(false); this.soundHint.hidden = true; }
-  resize() {
+  hide() { if (this.closeExport) this.closeExport(); this.visible = false; this.stage.hidden = true; if (this.sounds && this.sounds.enabled) this.sounds.enable(false); this.soundHint.hidden = true; }
+  /** the view's size changed (now: drawn at once - the browser shows the page right after its size observer ran). The canvas
+   *  takes its size only with the next picture (fitCanvas): a canvas with a new size is empty */
+  resize(now = true) {
     if (this.exporting) return;
-    const r = this.stage.getBoundingClientRect();
+    const r = this.stage.getBoundingClientRect(), cv = this.renderer.domElement, k = pixelRatio();
     if (!r.width || !r.height) return;
+    if (this.w === r.width && this.h === r.height && this.renderer.getPixelRatio() === k && cv.width === Math.floor(r.width * k) && cv.height === Math.floor(r.height * k)) return;
     this.w = r.width; this.h = r.height;
-    if (this.renderer.getPixelRatio() !== pixelRatio()) this.renderer.setPixelRatio(pixelRatio());   // (zoom, monitor)
-    this.renderer.setSize(r.width, r.height, false);
     this.camera.aspect = r.width / r.height;
     this.camera.updateProjectionMatrix();
-    this.needsRender = true;
+    this.needsRender = this.newSize = true;
+    if (now && this.visible) this.renderFrame(0, 0);
+  }
+  fitCanvas() {
+    if (!this.newSize || this.exporting) return;         // (an export has its own size)
+    this.newSize = false;
+    if (this.renderer.getPixelRatio() !== pixelRatio()) this.renderer.setPixelRatio(pixelRatio());   // (zoom, monitor)
+    this.renderer.setSize(this.w, this.h, false);
   }
 
   /* ---------- per playback frame ---------- */
@@ -739,7 +850,7 @@ export class View3D {
     this.t = t;
     const R = this.R;
     // the enemies (no names unless Enemy names): of the player in first person, else of the selected one, else of the
-    // player the demo's view follows; X-Ray's "Player + name" names everyone
+    // player the demo's view follows; X-Ray's "Players + names" names everyone
     const ref = this.cams.mode === 'fp' && this.fpClient != null ? this.fpClient : R.focus != null ? R.focus : this.M.followedAt(t);
     this.actors.update(t, { shown: R.shownPlayers(), focus: R.focus, hover: R.hover, labels: (R.opts.labels && !R.hudHidden) || this.xrayMode === 'names', lastKnown: R.opts.lastKnown,
       enemyOf: this.enemyNames || this.xrayMode === 'names' ? null : ref });
@@ -861,7 +972,14 @@ export class View3D {
     const M = this.M, t = this.t;
     const cl = this.R.focus != null ? this.R.focus : M.followedAt(t);
     const s = cl != null ? M.sampleAt(cl, t) : null;
-    if (!s || s.age > CFG.STALE_MS) return { cl, target: null };
+    if (!s || s.age > CFG.STALE_MS) {
+      // (gone - dead or no longer sent: the camera stays at his last place seen alive in this round, his eye and view there -
+      // the same place after a step or a seek back as when played there; cod4-demo's, as the 2D map's centre)
+      const h = cl != null ? M.lastSeen(cl, t) : null, at = h ? M.d.positions[cl].t[h.i] : 0, A = this.viewmodel.anim;
+      const hold = h ? { pos: new THREE.Vector3(h.x, h.y, h.z), eye: new THREE.Vector3(h.x, h.y, h.z + (A ? this.eyeHeight(A, cl, at, h) : EYE[stanceOf(h)])),
+        yaw: h.yaw, pitch: h.pitch, roll: 0 } : null;
+      return { cl, target: null, hold };
+    }
     const pos = new THREE.Vector3(s.x, s.y, s.z), eye = new THREE.Vector3(s.x, s.y, s.z + EYE[stanceOf(s)]);
     // first person as CG_CalcViewValues: the recording player's view height (viewHeightCurrent: the engine moves
     // it over a stance change; the others: their stance's), the view bob (up, and sideways along the view's
@@ -917,7 +1035,7 @@ export class View3D {
 
   loop(now) {
     if (!this.visible) return;
-    requestAnimationFrame(this.loop);
+    this.frameReq = requestAnimationFrame(this.loop);
     if (this.exporting) { this.last = null; return; }
     // (the pixel density changes without a new size on a monitor with another scaling; a browser zoom also resizes)
     if (this.renderer.getPixelRatio() !== pixelRatio()) this.resize();
@@ -1026,8 +1144,8 @@ export class View3D {
     const mode = this.cams.mode;
     let hideClient = null;
     if (mode === 'follow' || mode === 'fp') {
-      const { cl, target } = this.cameraTarget();
-      if (this.cams.tick(dt, target)) this.needsRender = true;
+      const { cl, target, hold: held } = this.cameraTarget();
+      if (this.cams.tick(dt, target || held)) this.needsRender = true;
       const name = cl != null ? this.M.name(cl) : null;
       const msg = !target ? (name ? name + ' is not visible at this time (dead or not sent by the server)' : 'Select a player to follow') : null;
       const text = msg || (mode === 'fp' ? 'First person: ' + name : 'Following ' + name + ' · drag to turn around them');
@@ -1057,6 +1175,7 @@ export class View3D {
       const st = this.viewmodel.state;
       if (st && st.entry && !st.recorder) st.friend = this.teammateInSight(this.fpClient, st.entry.params.enemyCrosshairRange || 0);
     }
+    this.fitCanvas();
     this.camera.updateMatrixWorld();
     if (this.props) this.props.update(this.camera);         // (the props' LODs for this eye and fov)
     this.actors.updateLods(this.camera);                     // (the players' LODs)
@@ -1248,9 +1367,15 @@ export class View3D {
     import('./exportVideo3d.js').then(m => m.openExport(this)).catch(err => { console.error(err); alert('The video export could not be loaded: ' + err.message); });
   }
 
-  destroy() {
+  /** next: the map of the demo that opens now - on the same map the downloads go on, it needs the same files */
+  destroy(next = null) {
     dropHint(this.camHint);
     this.destroyed = true;                  // (load() and its callbacks stop here)
+    if (this.closeExport) this.closeExport();
+    if (next !== this.M.d.meta.map) this.downloads.abort(STOPPED);
+    clearTimeout(this.missingTimer);
+    if (this.idle) cancelIdleCallback(this.idle);
+    if (this.missingToast) this.missingToast.remove();
     this.visible = false;
     this.offFocus();
     this.actors.dispose();
@@ -1275,6 +1400,7 @@ export class View3D {
     // (the module-level hook and shared textures would keep this view and its demo in memory)
     if (textureArrivals.onArrive === this.onArrive) textureArrivals.onArrive = null;
     if (textureArrivals.upload === this.uploadTexture) textureArrivals.upload = null;
+    if (textureArrivals.onFail === this.onTextureFail) textureArrivals.onFail = null;
     clearTimeout(this.redrawTimer);
     releaseStandins();
     this.scene.traverse(o => { if (o.geometry) o.geometry.dispose(); });

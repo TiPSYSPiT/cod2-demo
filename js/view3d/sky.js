@@ -5,13 +5,15 @@
  * D3D cube conventions and the world direction. Drawn as a box around the camera at the far plane, behind
  * everything. */
 import * as THREE from 'three';
-import { dataUrl } from './data.js';
+import { fetchBlob } from './data.js';
 
 export class Sky {
   /** dir: maps3d/<map>/, meta: world.json "sky" -> Sky or null */
-  static async load(dir, meta) {
+  static async load(dir, meta, signal) {
     if (!meta) return null;
-    const tex = await new THREE.TextureLoader().loadAsync(dataUrl(dir + meta.file));
+    const img = await createImageBitmap(await fetchBlob(dir + meta.file, { signal }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+    const tex = new THREE.Texture(img);
+    tex.needsUpdate = true;
     tex.flipY = false;
     tex.colorSpace = THREE.NoColorSpace;                    // gamma-space colours, like the rest of the view
     tex.generateMipmaps = false;
@@ -55,5 +57,5 @@ void main() {
     this.mesh.renderOrder = -1000;                      // first, behind everything
   }
 
-  dispose() { this.texture.dispose(); this.mesh.geometry.dispose(); this.mesh.material.dispose(); }
+  dispose() { this.texture.image.close(); this.texture.dispose(); this.mesh.geometry.dispose(); this.mesh.material.dispose(); }
 }

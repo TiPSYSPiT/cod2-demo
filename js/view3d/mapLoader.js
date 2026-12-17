@@ -3,14 +3,15 @@
  * (+Z up); the camera's up vector is Z. Without exported data the 2D background becomes a ground
  * plane (or a grid). */
 import * as THREE from 'three';
-import { fetchJSON, fetchBinary, checkedView, dataUrl } from './data.js';
+import { fetchJSON, fetchBinary, fetchBlob, checkedView, dataUrl, loadDataManifest, dropDataManifest } from './data.js';
+import { loadImage } from '../app/retry.js';
 import { receiveCookie } from './shadows.js';
 import { GRID_SUN, applySun, SPECULARITY_GLSL } from './lightGrid.js';
 
 const C2 = window.C2;
 const BASE = 'maps3d/';
 export const LIGHTMAP_SCALE = 1.25;         // the old exports' lightmap (world.json without lightmapFormat 2) x this
-let manifest = null;
+let index = null;                            // maps3d/index.json: its promise
 
 /* The game's fog (lib/fogcalc.hlsl): the radial distance from the eye, not three's view depth; setExpFog
  * exp(-density x distance) (three's FogExp2 squares both), setCullFog linear from near to far (three's Fog a
@@ -34,16 +35,39 @@ let maxAnisotropy = 4;
 export function setMaxAnisotropy(n) { maxAnisotropy = Math.max(1, Math.min(16, n || 1)); }
 export function anisotropy() { return maxAnisotropy; }
 
-/** maps3d/index.json (cached); { maps: {} } when there is none */
-async function loadManifest() {
-  if (manifest !== null) return manifest;
-  try { manifest = await fetchJSON(BASE + 'index.json', { cache: 'no-cache' }); } catch (err) { console.warn('maps3d/index.json:', err.message); manifest = { maps: {} }; }
-  return manifest;
+/** maps3d/index.json (cached); { maps: {} } when the site has none. A failed download is not kept: the next one asks again */
+function loadIndex() {
+  if (index) return index;
+  const p = index = fetchJSON(BASE + 'index.json', { cache: 'no-cache' }).catch(err => {
+    if (err.status === 404) { console.warn('maps3d/index.json:', err.message); return { maps: {} }; }
+    if (index === p) index = null;
+    throw err;
+  });
+  return p;
 }
 
-/** raw map name of the demo -> the exported map to use (exact name, else the registry key) */
+/* The two lists every map starts with (index.json, then data.js' manifest.json) fetched ahead of a demo (main.js ahead3d): its
+ * files are then asked for at once. They count for LISTS_MS, GitHub Pages' own cache time - a page left open while the site's
+ * data changes must not check new files against an old list -, and an early fetch that failed counts for nothing. */
+const LISTS_MS = 600000;
+let listsAhead = 0;                          // when they were asked for ahead; 0: not, or a demo has taken them over
+const dropLists = () => { index = null; dropDataManifest(); listsAhead = 0; };
+export async function warmLists() {
+  if (index) return;
+  listsAhead = Date.now();
+  const i = await loadIndex().catch(() => null), m = await loadDataManifest();
+  if (listsAhead && !(i && m && Object.keys(i.maps).length)) dropLists();
+}
+/** a demo opens: the lists fetched ahead are its own now, or fetched again */
+export function takeLists() {
+  if (listsAhead && Date.now() - listsAhead > LISTS_MS) dropLists();
+  listsAhead = 0;
+}
+
+/** raw map name of the demo -> the exported map to use (exact name, else the registry key) or null; throws when the list of
+ *  the maps could not be loaded */
 export async function resolveMap(raw) {
-  const m = await loadManifest();
+  const m = await loadIndex();
   const name = String(raw || '').toLowerCase();
   if (Object.hasOwn(m.maps, name)) return name;            // (own keys: "__proto__" is no map)
   const key = C2.maps && C2.maps.resolve(name);
@@ -67,17 +91,30 @@ const cancelled = err => !!err && err.name === 'AbortError';
 export function loadTexture(url) {
   if (/\.dds$/i.test(url)) return loadDds(url);
   const t = new THREE.Texture();
-  t.userData.inflight = true; inflight++; textureCount.asked++;
+  asked(t);
+  fillImage(t, url);
+  return t;
+}
+/** a texture that did not load, drawn neutral grey: named in the console, and for the view's "Try again" (again: fills it) */
+function greyed(t, url, err, again) {
+  if (gone(t) || cancelled(err)) { arrived(t); return; }
+  console.warn('texture not loaded - drawn neutral grey:', url, (err && err.message) || '');
+  if (textureArrivals.onFail) {
+    // (its 1 x 1 grey leaves the GPU first: the storage keeps its first size)
+    textureArrivals.onFail(() => { if (gone(t)) return; t.dispose(); asked(t); again(); });
+  }
+}
+function fillImage(t, url) {
   const failed = err => {
-    if (!cancelled(err)) console.warn('texture not loaded - drawn neutral grey:', url);
     if (!grey) { grey = document.createElement('canvas'); grey.width = grey.height = 1; const g = grey.getContext('2d'); g.fillStyle = '#808080'; g.fillRect(0, 0, 1, 1); }
+    greyed(t, url, err, () => fillImage(t, url));
     t.image = grey; t.needsUpdate = true;
     arrived(t);
   };
-  const viaImage = () => new THREE.ImageLoader().load(dataUrl(url), img => { t.image = img; t.needsUpdate = true; arrived(t); }, undefined, failed);
-  if (!bitmaps) { viaImage(); return t; }
+  const viaImage = () => loadImage(dataUrl(url)).then(img => { t.image = img; t.needsUpdate = true; arrived(t); }, failed);
+  if (!bitmaps) { viaImage(); return; }
   // (low priority, as an <img> had: after the world's and the models' data, which a slow line delivers first)
-  fetch(dataUrl(url), { priority: 'low' }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.blob(); }).then(blob => {
+  fetchBlob(url, { priority: 'low', signal: t.userData.batch.signal }).then(blob => {
     const o = { premultiplyAlpha: t.premultiplyAlpha ? 'premultiply' : 'none', colorSpaceConversion: 'none' };
     if (t.flipY) o.imageOrientation = 'flipY';
     t.userData.src = url; t.userData.decode = o;           // (to decode it again after a lost WebGL context: reloadTextures)
@@ -94,11 +131,10 @@ export function loadTexture(url) {
       };
       // (on the GPU at once - the 3D view's renderer.initTexture: a texture not drawn yet, a far LOD's, would keep
       // its decoded copy until it is)
-      if (textureArrivals.upload) textureArrivals.upload(t);
+      if (textureArrivals.upload && !gone(t)) textureArrivals.upload(t);
       arrived(t);
-    }, err => { if (err instanceof TypeError) { bitmaps = false; viaImage(); } else failed(); });
+    }, err => { if (err instanceof TypeError) { bitmaps = false; viaImage(); } else failed(err); });
   }).catch(failed);
-  return t;
 }
 
 /* The game's own texture data (PLAN.md step 96): the colour, normal, specular and detail maps as the game stores them -
@@ -185,20 +221,24 @@ function fillDds(t, buf) {
 function loadDds(url) {
   const t = new THREE.CompressedTexture([], 1, 1);
   t.image = null;
-  t.userData.inflight = true; t.userData.src = url; t.userData.dds = true; inflight++; textureCount.asked++;
-  fetchBinary(url).then(buf => {
+  t.userData.src = url; t.userData.dds = true;
+  asked(t);
+  fillBlocks(t, url);
+  return t;
+}
+function fillBlocks(t, url) {
+  fetchBinary(url, { signal: t.userData.batch.signal }).then(buf => {
     fillDds(t, buf);
     // (the blocks let go once on the GPU; a lost context fetches them again: reloadTextures)
     t.onUpdate = () => { t.onUpdate = null; t.userData.uploaded = true; t.mipmaps = []; dropped.add(new WeakRef(t)); };
-    if (textureArrivals.upload) textureArrivals.upload(t);
+    if (textureArrivals.upload && !gone(t)) textureArrivals.upload(t);
     arrived(t);
   }).catch(err => {
-    if (!cancelled(err)) console.warn('texture not loaded - drawn neutral grey:', url, err && err.message);
+    greyed(t, url, err, () => fillBlocks(t, url));
     t.format = THREE.RGBAFormat; t.mipmaps = [{ width: 1, height: 1, data: new Uint8Array([128, 128, 128, 255]) }];
     t.image = { width: 1, height: 1 }; t.minFilter = THREE.LinearFilter; t.generateMipmaps = false; t.needsUpdate = true;
     arrived(t);
   });
-  return t;
 }
 
 /** a texture's decoded image let go (an ImageBitmap closed, its size kept readable) once the GPU has it - now, or
@@ -232,7 +272,7 @@ export function reloadTextures() {
     t.userData.uploaded = false;
     t.onUpdate = () => { t.onUpdate = null; t.userData.uploaded = true; t.mipmaps = []; dropped.add(new WeakRef(t)); };
   }).catch(err => console.warn('texture not reloaded after the WebGL context came back:', t.userData.src, err)));
-  return Promise.all(again.concat(list.map(t => fetch(dataUrl(t.userData.src), { priority: 'low' }).then(r => r.blob())
+  return Promise.all(again.concat(list.map(t => fetchBlob(t.userData.src, { priority: 'low' })
     .then(blob => createImageBitmap(blob, t.userData.decode)).then(img => {
       t.image = img; t.userData.uploaded = false; t.needsUpdate = true;
       t.onUpdate = () => { t.onUpdate = null; t.userData.uploaded = true; dropImage(t); };
@@ -259,28 +299,45 @@ function standin(kind) {
 export function releaseStandins() {
   for (const t of Object.values(standins)) t.dispose();
 }
-/** called with each texture that arrives (the 3D view redraws) */
-export const textureArrivals = { onArrive: null, upload: null };
+/** the 3D view's hooks: onArrive - each texture that arrives (it redraws); upload - each decoded one (to the GPU); onFail(again) -
+ *  one that did not load */
+export const textureArrivals = { onArrive: null, upload: null, onFail: null };
 
 /* The textures still on their way: what waits for them (texturesIn) - the sounds' preload and the HUD's images,
  * which would otherwise share the line with the map's textures (sound.js, hud.js; PLAN.md step 87) */
-let inflight = 0, whenIn = [];
 /** the textures asked for and arrived so far (the load's Textures step: view3d.js) */
 export const textureCount = { asked: 0, arrived: 0 };
+// the textures of one 3D view: those of a closed one neither count nor reach the next view's GPU any more
+let batch = { signal: undefined, inflight: 0, whenIn: [] };
+/** a new 3D view: the textures from here on are its own; signal stops their downloads */
+export function startTextures(signal) {
+  batch = { signal, inflight: 0, whenIn: [] };
+  textureCount.asked = textureCount.arrived = 0;
+}
+const gone = t => t.userData.batch !== batch;
+function asked(t) {
+  const b = t.userData.batch = batch, s = b.signal;
+  t.userData.inflight = true; b.inflight++; textureCount.asked++;
+  if (s && !s.aborted && !b.stops) { b.stops = true; s.addEventListener('abort', () => settle(b), { once: true }); }
+}
+/** nothing of a batch is on its way any more: what waited for it goes on */
+function settle(b) { const list = b.whenIn; b.whenIn = []; for (const f of list) f(); }
 /** -> Promise, resolved once no texture is on its way any more (at the latest after maxMs) */
 export function texturesIn(maxMs = 15000) {
   return new Promise(resolve => {
-    if (!inflight) { resolve(); return; }
-    whenIn.push(resolve);
+    if (!batch.inflight) { resolve(); return; }
+    batch.whenIn.push(resolve);
     setTimeout(resolve, maxMs);
   });
 }
 function arrived(t) {
   if (t.userData.inflight) {
     t.userData.inflight = false;
-    textureCount.arrived++;
-    if (--inflight === 0 && whenIn.length) { const list = whenIn; whenIn = []; for (const f of list) f(); }
+    const b = t.userData.batch;
+    if (b === batch) textureCount.arrived++;
+    if (--b.inflight === 0) settle(b);
   }
+  if (gone(t)) { t.userData.waiting = null; if (t.image && t.image.close) t.image.close(); return; }
   const list = t.userData.waiting;
   t.userData.waiting = null;
   if (list) for (const f of list) f();
@@ -594,12 +651,12 @@ export function cullWorldGroups(scene, mesh) {
 }
 
 /** the world mesh + objectives of an exported map -> {group, info, mesh, sites, entities} */
-export async function loadWorld(mapName, { onProgress } = {}) {
+export async function loadWorld(mapName, { onProgress, signal } = {}) {
   const t0 = performance.now();
   const dir = BASE + mapName + '/';
-  const info = await fetchJSON(dir + 'world.json');
+  const info = await fetchJSON(dir + 'world.json', { signal });
   const expected = Math.max(...Object.values(info.layout).map(a => a.offset + a.length));
-  const buf = await fetchBinary(dir + info.file, { expected, onProgress });
+  const buf = await fetchBinary(dir + info.file, { expected, onProgress, signal });
   const L = info.layout;
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(view(buf, L.position), 3));
@@ -668,7 +725,7 @@ export async function loadWorld(mapName, { onProgress } = {}) {
   const out = { group, info, mesh, lightmaps, sunMasks, lightScale: sunMasks ? 1 : LIGHTMAP_SCALE, sites: [], entities: null };
   out.worldMs = performance.now() - t0;
   try {
-    const ej = await fetchJSON(dir + 'entities.json');
+    const ej = await fetchJSON(dir + 'entities.json', { signal });
     out.entities = ej;
     out.sites = siteLabels(ej);
   } catch (err) { out.sites = []; }

@@ -1,13 +1,12 @@
-/* 2D map: the heatmap options panel (button "Heatmap" in the rail left of the view, main.js).
+/* 2D map: the heatmap options panel (a section of the sidebar: main.js addSection).
  *
  *   const hp = C2.mapHeat.create({app, data, onChange})
- *   hp.button, hp.panel, hp.chip  - DOM: the rail button, the popover, the legend on the map
+ *   hp.panel, hp.chip             - DOM: the options (main.js shows them in the sidebar), the legend on the map
  *   hp.opts                       - {cat, team, side, players (null = all | Set of clients), radius,
  *                                    intensity, keep, upTo}; stored in localStorage (by team and player
  *                                    name, so the choice carries over to demos of the same teams)
  *   hp.info({n, missing, unattributed, filtered}) - legend: number of points and notes
- * The panel closes with the button, Escape or a click outside. It is DOM over the map, so it never
- * appears in a video export. */
+ * The legend is DOM over the map, so it never appears in a video export. */
 (function (C2) {
   'use strict';
   const { el, clear } = C2.ui;
@@ -62,10 +61,8 @@
     const { app, data: d } = ctx;
     const o = load(d, app);
     const changed = what => { save(o, d, app); update(); ctx.onChange(what); };
-    let open = false;
 
-    const button = el('button', { class: 'ib heat-btn', title: 'Heatmap', 'aria-label': 'Heatmap', 'aria-expanded': 'false', onclick: () => setOpen(!open) }, C2.ui.icon('flame'));
-    const panel = el('div', { class: 'pop glass heat-panel', role: 'dialog', 'aria-label': 'Heatmap', hidden: true });
+    const panel = el('div', { class: 'heat-panel', hidden: true });
     const uid = 'hp' + Math.random().toString(36).slice(2, 7);
     const radios = (name, items, get, set) => el('div', { class: 'hp-radios' }, items.map(([v, label, title]) => {
       const inp = el('input', { type: 'radio', name: uid + name, value: v });
@@ -128,8 +125,6 @@
       el('span', { class: 'hp-chip-cat' }), el('div', { class: 'hp-ramp', style: { background: rampCss() } }), el('span', { class: 'hp-chip-lh' }, 'low → high'), chipN);
 
     panel.append(
-      el('div', { class: 'hp-head' }, el('h4', null, 'Heatmap', el('span', null, '2D map')),
-        el('button', { class: 'ib x-btn', title: 'close (Esc)', 'aria-label': 'Close', onclick: () => setOpen(false) }, C2.ui.icon('x', 's'))),
       section('Data', radios('cat', CATS.map(([v, l]) => [v, l, CAT_HELP[v] || 'no heatmap']), () => o.cat, v => { o.cat = v; changed('filter'); })),
       section('Team', radios('team', [['both', 'Both teams'], ...d.teams.map(t => [t.key, el('span', { 'data-team-name': t.key }, app.teamName(t.key))])], () => o.team, v => { o.team = v; changed('filter'); })),
       section('Side', radios('side', SIDES, () => o.side, v => { o.side = v; changed('filter'); })),
@@ -145,25 +140,10 @@
       ddLabel.textContent = !o.players ? 'All players' : o.players.size === 1 ? (d.players.find(p => o.players.has(p.client)) || {}).cleanName || '1 player' : o.players.size + ' players';
       rangeSeg.value = o.upTo;
       const on = o.cat !== 'off';
-      button.classList.toggle('active', on);
-      button.title = on ? 'Heatmap: ' + CATS.find(c => c[0] === o.cat)[1] : 'Heatmap';
       chip.hidden = !on;
       chip.querySelector('.hp-chip-cat').textContent = on ? CATS.find(c => c[0] === o.cat)[1] : '';
       legend.classList.toggle('off', !on);
       if (!on) { legendN.textContent = 'n = 0'; chipN.textContent = ''; legendNote.textContent = ''; }
-    }
-
-    // close with the button, Escape or a click outside
-    const outside = e => { if (open && !panel.contains(e.target) && !button.contains(e.target)) setOpen(false); };
-    const onKey = e => { if (e.key === 'Escape' && open) { e.stopPropagation(); setOpen(false); } };
-    function setOpen(v) {
-      if (v === open) return;
-      open = v;
-      panel.hidden = !v;
-      button.classList.toggle('open', v);
-      button.setAttribute('aria-expanded', String(v));
-      if (v) { document.addEventListener('mousedown', outside, true); document.addEventListener('keydown', onKey, true); }
-      else { document.removeEventListener('mousedown', outside, true); document.removeEventListener('keydown', onKey, true); ddList.hidden = true; }
     }
 
     /** legend: points in the heatmap and what was left out */
@@ -185,7 +165,7 @@
     }
 
     update();
-    return { button, panel, chip, opts: o, info, close: () => setOpen(false), get isOpen() { return open; } };
+    return { panel, chip, opts: o, info };
   }
 
   C2.mapHeat = { create, load, DEFAULTS, POV_NOTE };

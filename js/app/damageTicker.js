@@ -1,6 +1,6 @@
 /* The damage list over the view (the player bar's Damage button, key G - replay.js setDamage; cod4-demo's damageTicker.js on
  * CoD2's data): the hits of zPAM's damage log (build.js zpamHits: the recording player's own rifle, scoped, shotgun and
- * grenade hits - zPAM logs no others, and stock CoD2 has no per-hit damage at all), grouped by victim - a run of hits on one
+ * grenade hits, the server's own numbers; everybody's hits, partly calculated: hits.js), grouped by victim - a run of hits on one
  * victim is one group, the next victim starts a new one. The newest group at the top, at most TICKER_GROUPS; a group stays
  * TICKER_TIME of demo time after its last hit and fades out in TICKER_FADE; the list starts empty at each round's start. Per
  * group the victim in its team's colour (the player at the hit's place, ≈) and the damage summed, per hit the damage and the

@@ -20,10 +20,13 @@
 import * as THREE from 'three';
 import '../c2/ui/killfeed.js';                     // C2.killfeed (a classic script, loaded here: see the file)
 import { listenerOf } from './sound.js';
+import { XRAY_MODES, declutter } from './xray.js';
+import { textureCount } from './mapLoader.js';
 
 const C2 = window.C2;
 const { el, clear, fmtTime } = C2.ui;
 const CFG = C2.mapConfig, X = CFG.EXPORT;
+const KIT = C2.exportKit;                      // (js/c2/ui/map/exportVideo.js: shared by the two dialogs)
 
 const SIZES = {
   mp4: [['1920x1080', '1920 × 1080'], ['1280x720', '1280 × 720'], ['854x480', '854 × 480'], ['view', 'Current viewport']],
@@ -38,6 +41,7 @@ const GIF_QUALITY = [['256d', '256 colours, dithered', 256, true, 0.42], ['256',
   ['128', '128 colours', 128, false, 0.3], ['64', '64 colours', 64, false, 0.24]];
 const MP4_SIZE_FACTOR = 0.9;                  // the encoder's share of the target bit rate (3D scenes: nearly all)
 const GIF_WARN_MB = 40;
+const STALL_MS = 20000;
 const WARM_STEP = 250;                        // ms of demo time between the frames of the loading pass
 
 let D = null;                                 // the open dialog
@@ -80,7 +84,8 @@ function errorText(err) {
 
 /* ---------- dialog ---------- */
 export function openExport(view) {
-  if (D) { D.box.querySelector('.ex-close').focus(); return; }
+  if (D) { if (D.closeAfter) D.next = view; else D.box.querySelector('.ex-close').focus(); return; }      // (next: the one before still stops)
+  view.closeExport = () => leave(view);
   const R = view.R, d = R.d;
   const box = el('div', { class: 'export-dlg export-3d', role: 'dialog', 'aria-label': 'Export 3D video' });
   D = { view, R, box, running: false, cancel: false };
@@ -96,6 +101,8 @@ export function openExport(view) {
     format: sel([['mp4', 'MP4'], ['gif', 'GIF']], 'mp4'),
     size: el('select'), fps: el('select'), quality: el('select'),
     speed: sel([[0.5, '0.5×'], [1, '1×'], [2, '2×']], 1),
+    // X-Ray: the view's current mode by default, so the video looks like the view
+    xray: sel(XRAY_MODES.map(([v, label]) => [v, label + (v === view.xrayMode ? ' (as in the view)' : '')]), view.xrayMode || 'off'),
     labels: check(true, 'player names (as the Names option) and bomb site letters'),
     // (the viewer's kill feed: checked as Display, Kill feed is; the game's HUD kill feed follows the first-person HUD)
     killfeed: check(view.killfeed.visible, 'the kills of the last seconds, top right (the viewer\'s kill feed; the game\'s kill messages come with the first-person HUD)'),
@@ -136,17 +143,18 @@ export function openExport(view) {
       row('Range', f.range), D.killRow, D.selRow,
       row('Format', f.format), row('Resolution', f.size), row('Frame rate', f.fps), row('Speed', f.speed), row('Quality', f.quality),
       row('Camera', D.camera),
+      row('X-Ray', f.xray),
       el('div', { class: 'ex-row' }, el('span', { class: 'ex-label' }, 'Sound'), opt(f.sound, view.sound ? 'Game sounds (not in GIF)' : 'Game sounds (no sound data for this map)')),
       el('div', { class: 'ex-row ex-opts' }, el('span', { class: 'ex-label' }, 'Overlays'),
         el('div', { class: 'ex-checks' }, opt(f.labels, 'Name labels'), opt(f.killfeed, 'Kill feed'), opt(f.markers, 'Bomb / kill markers'),
           opt(f.hud, 'Score and timer'), opt(f.title, 'Title (map, mode, round)'))),
       D.info, D.warn, D.note, D.progress, D.status),
     el('div', { class: 'ex-actions' }, D.cancelBtn, D.startBtn));
-  document.body.append(box);
+  D.remove = KIT.host(box);
   for (const k of Object.keys(f)) f[k].addEventListener(f[k].tagName === 'INPUT' && f[k].type === 'text' ? 'input' : 'change', () => { if (k === 'format') fillFormat(); update(); });
   document.addEventListener('keydown', onKey, true);
   D.off = R.on(what => { if (D && !D.running && (what === 'selection-range' || what === 'focus' || what === 'scope')) { if (what === 'scope') fillKills(); update(); } });
-  D.timer = setInterval(() => { if (D && !D.running) updateCamera(); }, 500);
+  D.timer = setInterval(() => { if (!D || D.running) return; if (D.form.range.value === 'round' && D.round !== roundNow()) update(); else updateCamera(); }, 500);
   update();
 
   /** the kill the user is looking at: the one nearest to the current time (a click in the feed jumps
@@ -177,13 +185,23 @@ const onKey = e => { if (e.key === 'Escape' && D && !D.running) { e.stopPropagat
 function close() {
   if (!D) return;
   if (D.running) { D.cancel = D.closeAfter = true; return; }
-  D.box.remove();
+  D.remove();
   document.removeEventListener('keydown', onKey, true);
   clearInterval(D.timer);
   D.off();
-  D.R.timeline.setBand(null);
+  if (!D.view.destroyed) D.R.timeline.setBand(null);
+  D.view.closeExport = null;
+  const next = D.next;
   D = null;
+  if (next && !next.destroyed && next.visible) openExport(next);
 }
+/** the view goes (the 2D map chosen, another demo): its export stops, the dialog closes at once */
+function leave(view) {
+  if (!D || D.view !== view) return;
+  if (D.running) { D.remove(); if (D.unlock) D.unlock(); }
+  close();
+}
+const roundNow = () => (D.R.scope >= 0 ? D.R.d.rounds[D.R.scope] : D.R.match.roundAtOrBefore(D.R.pb.t));
 
 /** the camera the export uses: the view's mode and player */
 function cameraText() {
@@ -210,7 +228,7 @@ function plan() {
     if (b - a < 100) return { error: 'The selection is shorter than 0.1 s.' };
     r = M.roundAtOrBefore(a);
   } else if (f.range.value === 'round') {
-    r = R.scope >= 0 ? d.rounds[R.scope] : M.roundAtOrBefore(R.pb.t);
+    r = roundNow();
     if (!r) return { error: 'No round at the current position.' };
     a = r.start != null ? r.start : r.segStart;
     b = Math.min(r.segEnd, mw.end);
@@ -232,13 +250,16 @@ function plan() {
   W = Math.max(16, Math.round(W / 2) * 2); H = Math.max(16, Math.round(H / 2) * 2);
   // frame times: demo time advances speed / fps per frame; countdowns are skipped as in the playback
   const times = [], step = speed * 1000 / fps;
-  for (let t = a; t <= b && times.length < 100000;) {
+  let t = a;
+  while (t <= b && times.length < KIT.MAX_FRAMES) {
     const skip = R.pb.skips.find(s => t >= s[0] && t < s[1]);
     if (skip) { t = skip[1]; continue; }
     times.push(t);
     t += step;
   }
   if (!times.length) return { error: 'The range has no frames.' };
+  const cut = t <= b && times.length === KIT.MAX_FRAMES;
+  if (cut) b = times[times.length - 1];
   const seconds = times.length / fps;
   const q = (gif ? GIF_QUALITY : MP4_QUALITY).find(x => x[0] === f.quality.value) || (gif ? GIF_QUALITY[1] : MP4_QUALITY[1]);
   const bitrate = Math.min(40e6, W * H * fps * q[2]);
@@ -252,7 +273,7 @@ function plan() {
   if (camCl != null && !kill) label += (label ? '_' : '') + part(M.name(camCl), 24) + (mode === 'fp' ? '-pov' : '');
   const safe = v => String(v).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
   const name = [safe(d.meta.map || 'map').slice(0, 32), part(String(d.meta.gametype || '').toLowerCase() || 'game', 12), roundPart, label].filter(Boolean).join('_') + '.' + (gif ? 'gif' : 'mp4');
-  return { a, b, r, kill, gif, fps, speed, W, H, times, seconds, bitrate, q, bytes, name };
+  return { a, b, r, kill, cut, gif, fps, speed, W, H, times, seconds, bitrate, q, bytes, name };
 }
 
 async function update() {
@@ -265,11 +286,12 @@ async function update() {
   D.selRow.querySelector('.ex-sel').textContent = 'start ' + (s.a != null ? fmtTime(s.a - D.R.base) : '–') + ', end ' + (s.b != null ? fmtTime(s.b - D.R.base) : '–') + ' (the [ ] buttons / keys I, O set them at the current time)';
   updateCamera();
   if (p.error) { D.info.textContent = p.error; D.warn.textContent = ''; D.note.textContent = ''; D.startBtn.disabled = true; D.R.timeline.setBand(null); return; }
-  D.plan = p;
+  D.plan = p; D.round = roundNow();
   D.R.timeline.setBand([p.a, p.b]);
   D.startBtn.disabled = false;
   D.info.textContent = p.W + ' × ' + p.H + ', ' + p.fps + ' fps, ' + p.times.length + ' frames: ' + p.seconds.toFixed(1) + ' s of video (' + mmss(p.b - p.a) + ' of demo time at ' + p.speed + '×), ≈ ' + fmtMB(p.bytes) + '  ·  ' + p.name;
   const w = [];
+  if (p.cut) w.push(KIT.cutText(p));
   if (p.gif && p.bytes > GIF_WARN_MB * 1e6) w.push('This GIF will be very large (≈ ' + fmtMB(p.bytes) + ') and slow to play - a smaller size, fewer colours, a lower frame rate or MP4 keeps it manageable.');
   else if (p.gif && p.seconds > X.GIF_WARN_SECONDS) w.push('A GIF longer than ' + X.GIF_WARN_SECONDS + ' s gets large - MP4 is better for long scenes.');
   if (!p.gif && p.bytes > X.WARN_MB * 1e6 * 4) w.push('The file will probably be larger than ' + fmtMB(X.WARN_MB * 4e6) + '.');
@@ -287,16 +309,21 @@ async function update() {
 /* ---------- export ---------- */
 async function start() {
   if (!D || D.running || !D.plan) return;
-  const p = D.plan, view = D.view, R = D.R, f = D.form;
-  if (!p.gif && D.h264 === undefined) D.h264 = await h264Config(p.W, p.H, p.fps, p.bitrate);
-  if (!p.gif && !D.h264 && !webmType()) { D.status.textContent = 'This browser has no video encoder (neither WebCodecs H.264 nor MediaRecorder) - use GIF.'; return; }
-  D.running = true; D.cancel = false;
+  const p = plan(), view = D.view, f = D.form;                // (as things are now: the view, the round, the player may have changed)
+  if (p.error) { update(); return; }
+  D.running = true; D.cancel = false;                         // (before the first wait: a second click starts nothing)
+  if (!p.gif) D.h264 = await h264Config(p.W, p.H, p.fps, p.bitrate);
+  if (!p.gif && !D.h264 && !webmType() && !D.cancel) { D.running = false; D.status.textContent = 'This browser has no video encoder (neither WebCodecs H.264 nor MediaRecorder) - use GIF.'; return; }
+  if (D.cancel) { D.running = false; close(); return; }
+  D.box.classList.add('running');                             // (main.js: no keys)
+  D.unlock = KIT.lock(D.box);
+  D.R.timeline.setBand([p.a, p.b]);
   for (const x of Object.values(f)) x.disabled = true;
   D.startBtn.hidden = true; D.cancelBtn.hidden = false; D.progress.hidden = false;
   const progress = (i, n) => { const v = Math.min(100, Math.floor(100 * i / n)); D.bar.style.width = v + '%'; D.pct.textContent = v + ' %'; };
   progress(0, 1);
   const saved = saveState(view);
-  const opts = { labels: f.labels.checked, killfeed: f.killfeed.checked, markers: f.markers.checked, hud: f.hud.checked, title: f.title.checked,
+  const opts = { labels: f.labels.checked, killfeed: f.killfeed.checked, markers: f.markers.checked, hud: f.hud.checked, title: f.title.checked, xray: f.xray.value,
     sound: f.sound.checked && !!view.sound && !p.gif };
   let result = null, kind = p.gif ? 'gif' : D.h264 ? 'mp4' : 'webm';
   const t0 = performance.now();
@@ -323,6 +350,8 @@ async function start() {
   }
   if (!D) return;
   D.running = false;
+  D.unlock(); D.unlock = null;
+  D.box.classList.remove('running');
   for (const x of Object.values(f)) x.disabled = false;
   D.startBtn.hidden = false; D.cancelBtn.hidden = true;
   if (D.cancel) {
@@ -332,7 +361,7 @@ async function start() {
   }
   if (!result) return;
   const name = kind === 'webm' ? p.name.replace(/\.mp4$/, '.webm') : p.name;
-  if (!window.__exportNoDownload) {             // (tests keep the file in D.lastBlob only)
+  if (!window.__exportNoDownload) {             // (tests: no download)
     const a = el('a', { href: URL.createObjectURL(result), download: name });
     document.body.append(a); a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
@@ -341,9 +370,6 @@ async function start() {
   D.status.textContent = 'Saved ' + name + ' (' + fmtMB(result.size) + ', ' + p.times.length + ' frames' +
     (kind === 'mp4' && D.lastAudio ? ', sound ' + D.lastAudio.codec.toUpperCase() : '') + (kind === 'webm' && D.lastWebmSound ? ', sound' : '') + ' in ' + fmtDur((performance.now() - t0) / 1000) + ')' +
     (kind === 'webm' ? ' - WebM instead of MP4: this browser has no H.264 encoder (WebCodecs).' : '.');
-  D.lastBlob = result;
-  D.lastKind = kind;
-  D.lastName = name;
 }
 
 /* ---------- the view during the export ---------- */
@@ -353,7 +379,7 @@ function saveState(view) {
     t: R.pb.t, playing: R.pb.playing, active: R.pb.active, hover: R.hover,
     mode: cams.mode, pos: cam.position.clone(), quat: cam.quaternion.clone(), target: cams.orbit.target.clone(),
     yaw: cams.yaw, pitch: cams.pitch, followLast: cams.followLast ? cams.followLast.clone() : null, fov: cam.fov,
-    pixelRatio: view.renderer.getPixelRatio(), markers: view.effects.markers,
+    pixelRatio: view.renderer.getPixelRatio(), markers: view.effects.markers, xray: view.xrayMode,
     simPerFrame: view.fx ? view.fx.simPerFrame : null
   };
 }
@@ -364,8 +390,10 @@ function enterExport(view, p, opts) {
   R.pb.active = false;                       // the page's playback clock stops; the export sets the time
   R.hover = null;
   view.exporting = true;
+  if (view.sounds && view.sounds.enabled) { view.sounds.stopAll(); view.sounds.lastT = null; }    // (a looped sound - the bomb, an MG - would ring on)
   view.labels.style.visibility = 'hidden';   // the labels go into the frames instead
   view.effects.markers = opts.markers;
+  view.setXray(opts.xray);                   // (not remembered: the view's own mode comes back afterwards)
   if (view.fx) view.fx.simPerFrame = Infinity;   // every colliding element complete in every frame
   // the renderer at the export size; the page shows the frames scaled into the view as a preview
   view.renderer.setPixelRatio(1);
@@ -376,10 +404,12 @@ function enterExport(view, p, opts) {
 }
 
 function leaveExport(view, s) {
+  if (view.destroyed) return;                  // (another demo was opened meanwhile)
   const R = view.R, cams = view.cams, cam = view.camera;
   view.exporting = false;
   view.labels.style.visibility = '';
   view.effects.markers = s.markers;
+  view.setXray(s.xray);
   if (view.fx && s.simPerFrame != null) view.fx.simPerFrame = s.simPerFrame;
   view.renderer.domElement.style.objectFit = '';
   view.renderer.setPixelRatio(s.pixelRatio);
@@ -390,7 +420,7 @@ function leaveExport(view, s) {
   R.hover = s.hover;
   R.pb.active = s.active;
   R.pb.seek(s.t);
-  R.pb.playing = s.playing;
+  R.pb.playing = s.playing && view.visible;
   R.pb.last = null;
   view.needsRender = true;
   R.invalidate();
@@ -399,25 +429,27 @@ function leaveExport(view, s) {
 /** one pass over the range (every WARM_STEP ms) draws each moment once, so that the models,
  *  animations and effect models it needs start loading; then wait for them and for the textures */
 async function prepare(view, p, progress) {
-  const R = view.R, deadline = performance.now() + 60000;
-  const waitFor = async (cond, ms = 30000) => { const end = performance.now() + ms; while (!cond() && performance.now() < end && !D.cancel) await sleep(100); };
-  // the map and the effects (fx.js loads after the world; its traces run when the page is idle)
-  await waitFor(() => view.world || view.hint.classList.contains('warn'));
+  const R = view.R;
+  const waitFor = async (cond, ms = 30000) => { const end = performance.now() + ms; while (!cond() && performance.now() < end && D && !D.cancel) await sleep(100); };
+  const until = (what, ms) => { let done = false; const p = Promise.resolve(what).catch(() => null).then(() => { done = true; }); return Promise.race([p, waitFor(() => done, ms)]); };
+  // the map with its objects, light and sky (a slow line: as long as the view itself loads them) and the effects
+  await until(view.loaded, 300000);
+  await until(Promise.all(view.parts), 120000);
   const fxOff = new URLSearchParams(location.search).get('fx') === 'off';
   if (view.world && !fxOff) await waitFor(() => view.fx, 15000);
   // the effects (fx.js: effects.json) and the player models (characters.js: models + animations)
-  if (view.fx && view.fx.ready) await Promise.race([view.fx.ready, sleep(20000)]);
+  if (view.fx && view.fx.ready) await until(view.fx.ready, 60000);
   const A = view.actors;
-  if (A.mode === 'models' && view.characters && view.characters.ready) await Promise.race([view.characters.ready, sleep(20000)]);
+  if (A.mode === 'models' && view.characters && view.characters.ready) await until(view.characters.ready, 120000);
   // the first-person weapons (viewmodel.js: view models + view animations), built during the warm-up
   const fp = view.cams.mode === 'fp';
-  if (fp) { view.viewmodel.request(); await Promise.race([view.viewmodel.library.load(), sleep(20000)]); await sleep(0); }
+  if (fp) { view.viewmodel.request(); await until(view.viewmodel.library.load(), 60000); await sleep(0); }
   // the game's HUD (hud.js: fonts, images, strings), when a part of it is on
-  if (fp && view.hudShown && HUD_PARTS_ON(view)) await Promise.race([view.hud.load(), sleep(20000)]);
+  if (fp && view.hudShown && HUD_PARTS_ON(view)) await until(view.hud.load(), 60000);
   // the chat (the Chat button on: the game's own look in the video - chatOverlay.js), its fonts and lines
   // (its module still loading - replay.js ensureChat: a moment after the demo opened)
-  if (view.R.chatLoading) await Promise.race([view.R.chatLoading, sleep(20000)]);
-  if (view.R.chat && view.R.chatOn && !view.R.chat.empty) await Promise.race([view.R.chat.loadLines(), sleep(20000)]);
+  if (view.R.chatLoading) await until(view.R.chatLoading, 20000);
+  if (view.R.chat && view.R.chatOn && !view.R.chat.empty) await until(view.R.chat.loadLines(), 20000);
   const warm = [];
   for (let t = p.a; t <= p.b; t += WARM_STEP) warm.push(t);
   warm.push(p.b);
@@ -427,36 +459,23 @@ async function prepare(view, p, progress) {
     R.frame(warm[i]);
     if (view.fx) view.fx.update(warm[i], view.camera);
     if (fp && i % 8 === 0) view.renderFrame(0, 0, true);     // (the weapons of the range and their textures)
-    if (i % 8 === 0) { progress(i, warm.length * 4); await sleep(0); }
+    if (i % 8 === 0) { progress(i, warm.length * 4); await KIT.nextTask(); }
   }
   // the first frame once more: the characters built during the warm-up, their textures requested
   await sleep(50);
   R.frame(p.a);
   if (view.fx) view.fx.update(p.a, view.camera);
-  // textures still loading (image not there yet)
-  const pending = () => pendingTextures(view.scene) + (fp ? pendingTextures(view.viewmodel.scene) + pendingTextures(view.viewmodel.hud) + pendingTextures(view.fx.viewRoot) : 0);
-  await waitFor(() => pending() === 0, Math.max(1000, deadline - performance.now()));
-  const left = pending();
-  if (left) D.note.textContent = left + ' texture(s) did not finish loading - they may appear late in the video.';
+  // the textures on their way (the view's own count: a material shows a stand-in until its texture is there) - as long as
+  // some still arrive, at most STALL_MS without any
+  const pending = () => textureCount.asked - textureCount.arrived;
+  let left = pending(), since = performance.now();
+  while (left > 0 && !D.cancel && performance.now() - since < STALL_MS) {
+    D.status.textContent = 'Loading the textures … ' + left + ' left';
+    await sleep(100);
+    if (pending() !== left) { left = pending(); since = performance.now(); }
+  }
+  if (left > 0) D.note.textContent = left + ' texture(s) did not finish loading - they may appear late in the video.';
   progress(1, 4);
-}
-
-function pendingTextures(scene) {
-  const seen = new Set();
-  let n = 0;
-  const check = tex => {
-    if (!tex || !tex.isTexture || seen.has(tex) || tex.isRenderTargetTexture || tex.isDataTexture || tex.isData3DTexture || tex.isCanvasTexture) return;
-    seen.add(tex);
-    if (tex.source && tex.source.data == null && tex.isCubeTexture !== true) n++;
-  };
-  scene.traverse(o => {
-    if (!o.material || !o.visible) return;
-    for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
-      for (const k of Object.keys(m)) { const v = m[k]; if (v && v.isTexture) check(v); }
-      if (m.uniforms) for (const u of Object.values(m.uniforms)) if (u && u.value && u.value.isTexture) check(u.value);
-    }
-  });
-  return n;
 }
 
 const HUD_PARTS_ON = view => Object.values(view.hud.parts).some(Boolean);
@@ -517,10 +536,10 @@ async function exportMp4(ctx, progress, cfg) {
       const vf = new VideoFrame(C, { timestamp: Math.round(i * frameUs), duration: Math.round(frameUs) });
       encoder.encode(vf, { keyFrame: i % (p.fps * 2) === 0 });
       vf.close();
-      while (encoder.encodeQueueSize > 4) await sleep(2);
+      await KIT.room(encoder, 4);
       progress(i + 1, n + 2);
       if (i % 4 === 0) D.status.textContent = eta(ctx, i + 1, n);
-      await sleep(0);                          // the page stays responsive (Cancel)
+      await KIT.nextTask();                    // the page stays responsive (Cancel)
     }
     D.status.textContent = 'Encoding …';
     await encoder.flush();
@@ -573,7 +592,7 @@ async function encodeSound(ctx) {
         timestamp: Math.round(i / buf.sampleRate * 1e6), data });
       enc.encode(ad);
       ad.close();
-      if (enc.encodeQueueSize > 16) await sleep(1);
+      await KIT.room(enc, 16);
     }
     await enc.flush();
   } finally {
@@ -602,7 +621,7 @@ async function exportGif(ctx, progress) {
       await gif.add(g.getImageData(0, 0, p.W, p.H), delay);
       progress(i + 1, n + 1);
       if (i % 2 === 0) D.status.textContent = eta(ctx, i + 1, n) + ' (encoding in a worker)';
-      await sleep(0);
+      await KIT.nextTask();
     }
     D.status.textContent = 'Encoding the last frames …';
     return await gif.finish();
@@ -631,32 +650,36 @@ async function exportWebm(ctx, progress) {
     }
   }
   const cap = snd ? snd.capture() : null;
-  if (cap && cap.track) {
-    stream.addTrack(cap.track);
-    const withAudio = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
-    if (withAudio) type = withAudio;
-    snd.stopAll(); snd.lastT = null;
-  }
-  ctx.webmSound = !!(cap && cap.track);
-  const rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: Math.round(p.bitrate) });
   const parts = [];
-  rec.ondataavailable = e => { if (e.data && e.data.size) parts.push(e.data); };
-  const stopped = new Promise(r => { rec.onstop = r; });
-  rec.start(1000);
-  const n = p.times.length, period = 1000 / p.fps, t0 = performance.now();
-  for (let i = 0; i < n; i++) {
-    if (D.cancel) break;
-    drawFrame(ctx, i);
-    if (snd) snd.update(p.times[i], view.camera, { playing: true, active: true, speed: p.speed }, ctx.fp[i]);
-    if (track.requestFrame) track.requestFrame();
-    progress(i + 1, n);
-    if (i % 4 === 0) D.status.textContent = 'Recording WebM in real time: frame ' + (i + 1) + ' / ' + n;
-    await sleep(Math.max(0, t0 + (i + 1) * period - performance.now()));
+  try {
+    if (cap && cap.track) {
+      stream.addTrack(cap.track);
+      const withAudio = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
+      if (withAudio) type = withAudio;
+      snd.stopAll(); snd.lastT = null;
+    }
+    ctx.webmSound = !!(cap && cap.track);
+    const rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: Math.round(p.bitrate) });
+    rec.ondataavailable = e => { if (e.data && e.data.size) parts.push(e.data); };
+    const stopped = new Promise(r => { rec.onstop = r; });
+    rec.start(1000);
+    const n = p.times.length, period = 1000 / p.fps, t0 = performance.now();
+    for (let i = 0; i < n; i++) {
+      if (D.cancel) break;
+      drawFrame(ctx, i);
+      if (snd) snd.update(p.times[i], view.camera, { playing: true, active: true, speed: p.speed }, ctx.fp[i]);
+      KIT.capture(stream, track);
+      progress(i + 1, n);
+      if (i % 4 === 0) D.status.textContent = 'Recording WebM in real time: frame ' + (i + 1) + ' / ' + n;
+      await sleep(Math.max(0, t0 + (i + 1) * period - performance.now()));
+    }
+    rec.stop();
+    track.stop();
+    await stopped;
+  } finally {
+    // (also after an error: the live sound back to the speakers; not for a closed view - its sound system is gone)
+    if (snd && !snd.closed) { snd.stopAll(); snd.lastT = null; if (cap) cap.release(); if (!view.soundWanted) snd.enable(false); }
   }
-  rec.stop();
-  track.stop();
-  await stopped;
-  if (snd) { snd.stopAll(); snd.lastT = null; if (cap) cap.release(); if (!view.soundWanted) snd.enable(false); }
   return D.cancel ? null : new Blob(parts, { type: 'video/webm' });
 }
 
@@ -670,13 +693,11 @@ function drawOverlays(ctx, t, hideClient) {
   // name labels (actors.js projectLabels) and bomb site letters (effects.js)
   if (opts.labels) {
     const v = new THREE.Vector3(), cam = view.camera;
-    const label = (x, y, z, text, f, color, badge) => {
-      v.set(x, y, z).project(cam);
-      if (!(v.z < 1 && Math.abs(v.x) < 1.1 && Math.abs(v.y) < 1.1)) return;
-      const px = (v.x + 1) / 2 * p.W, py = (1 - v.y) / 2 * p.H;
+    const text2d = (px, py, text, f, color, badge) => {
       g.font = f; g.textAlign = 'center'; g.textBaseline = 'bottom';
       if (badge) {
-        // X-Ray "Player + name": a player out of sight - white on a badge in the team colour (styles.css .xray-hidden)
+        // X-Ray "Players + names": a player out of sight - white on a badge in the team colour with the team's shape
+        // (styles.css .xray-hidden)
         const w = g.measureText(text).width + 12 * s, h = 17 * s;
         g.globalAlpha = 0.75; g.fillStyle = badge;
         g.beginPath(); g.roundRect(px - w / 2, py - 4 * s - h + 2 * s, w, h, 5 * s); g.fill();
@@ -690,14 +711,27 @@ function drawOverlays(ctx, t, hideClient) {
       g.fillStyle = color;
       g.fillText(text, px, py - 4 * s);
     };
-    for (const it of view.actors.items.values()) {
-      if (!it.visible || !it.labelText || it.cl === hideClient) continue;
-      const top = it.sample && it.sample.prone ? 30 : it.sample && it.sample.crouch ? 58 : 80;
-      const focus = it.label.classList.contains('focus'), stale = it.label.classList.contains('stale');
+    const label = (x, y, z, text, f, color) => {
+      v.set(x, y, z).project(cam);
+      if (!(v.z < 1 && Math.abs(v.x) < 1.1 && Math.abs(v.y) < 1.1)) return;
+      text2d((v.x + 1) / 2 * p.W, (1 - v.y) / 2 * p.H, text, f, color, null);
+    };
+    // the names: the view's own list (actors.js labelSpots) - with X-Ray "Players + names" the badges of the players out of
+    // sight and the overlapping names moved apart, as in the view
+    const spots = view.actors.labelSpots(cam, p.W, p.H, hideClient);
+    for (const sp of spots) {
+      const it = sp.it, focus = it.label.classList.contains('focus'), stale = it.label.classList.contains('stale');
+      const badge = it.xrayHidden && !stale;
+      sp.text = badge && it.label.dataset.mark ? it.label.dataset.mark + ' ' + it.labelText : it.labelText;
+      sp.font = font(focus ? '700' : '600', 11.5);
       // the name in the team colour (actors.js), the selected player orange, a last known position grey
-      label(it.pos.x, it.pos.y, it.pos.z + top, it.labelText, font(focus ? '700' : '600', 11.5), stale ? '#a3a3ab' : focus ? '#ff8a1f' : '#' + it.color.getHexString(),
-        it.xrayHidden && !stale ? '#' + it.color.getHexString() : null);
+      sp.color = stale ? '#a3a3ab' : focus ? '#ff8a1f' : '#' + it.color.getHexString();
+      sp.badge = badge ? '#' + it.color.getHexString() : null;
+      g.font = sp.font;
+      Object.assign(sp, { w: g.measureText(sp.text).width + (badge ? 12 * s : 4 * s), h: (badge ? 17 : 15) * s + 4 * s, rank: (focus ? -2 : 0) + sp.depth });
     }
+    if (view.actors.declutter && spots.length > 1) declutter(spots);
+    for (const sp of spots) text2d(sp.x, sp.y, sp.text, sp.font, sp.color, sp.badge);
     if (opts.markers) for (const st of view.effects.siteLabels) label(st.pos.x, st.pos.y, st.pos.z, st.el.textContent, font('700', 22), '#ffc27a');
     g.textAlign = 'left'; g.textBaseline = 'middle';
   }
@@ -710,7 +744,7 @@ function drawOverlays(ctx, t, hideClient) {
     const shown = d.teams.filter(tm => d.players.some(pl => pl.team === tm.key));
     const line1 = r ? (r.kind === 'round' ? 'Round ' + r.label : '') + '  ·  ' + C2.ui.fmtRoundTime(d, ri, t) : fmtTime(t);
     const parts = [];
-    shown.forEach((tm, i) => { if (i) parts.push([' : ', '#c8c8ce']); parts.push([tm.name + ' ' + (score[tm.key] != null ? score[tm.key] : 0), app.teamColor(tm.key)]); });
+    shown.forEach((tm, i) => { if (i) parts.push([' : ', '#c8c8ce']); parts.push([tm.name + (C2.rounds.hasRounds(d) ? ' ' + (score[tm.key] != null ? score[tm.key] : 0) : ''), app.teamColor(tm.key)]); });
     g.font = font('700', 13);
     const w2 = parts.reduce((a, x) => a + g.measureText(x[0]).width, 0);
     g.font = font('600', 12);

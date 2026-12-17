@@ -137,7 +137,7 @@
     const s = live ? statsFor(d, cl, -Infinity, Infinity, true) : r ? statsFor(d, cl, r.segStart, r.segEnd, false) : null;
     const seg = el('div', { class: 'seg small' });
     for (const [key, label] of [['match', 'Match'], ['round', 'This round']]) {
-      seg.append(el('button', { class: P.mode === key ? 'active' : null, title: key === 'match' ? 'the whole match, phase "live" only (as the scoreboard)' : 'the round at the playback time',
+      seg.append(el('button', { class: P.mode === key ? 'active' : null, 'aria-pressed': String(P.mode === key), title: key === 'match' ? 'the whole match, phase "live" only (as the scoreboard)' : 'the round at the playback time',
         onclick: () => { P.mode = lastMode = key; render(); place(); } }, label));
     }
     P.box.append(
@@ -180,5 +180,5 @@
     }
   }
 
-  C2.mapStats = { statsFor, open, close, refresh, get openClient() { return P ? P.client : null; } };
+  C2.mapStats = { statsFor, open, close, refresh };
 })(window.C2);

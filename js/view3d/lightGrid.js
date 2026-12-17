@@ -54,12 +54,12 @@ export function applySun(sun) {
 
 export class LightGrid {
   /** dir: maps3d/<map>/, info: world.json (lightGrid, sun) -> LightGrid or null */
-  static async load(dir, info) {
+  static async load(dir, info, signal) {
     const g = info.lightGrid;
     if (!g) return null;
     const [buf, coll] = await Promise.all([
-      fetchBinary(dir + g.file, { expected: g.points * 8 + g.colors * 24 }),
-      Collision.load(dir, info.collision).catch(err => { console.warn('light grid collision:', err.message); return null; }),
+      fetchBinary(dir + g.file, { expected: g.points * 8 + g.colors * 24, signal }),
+      Collision.load(dir, info.collision, signal).catch(err => { if (err.name !== 'AbortError') console.warn('light grid collision:', err.message); return null; }),
     ]);
     return new LightGrid(buf, g, info.sun || {}, coll);
   }

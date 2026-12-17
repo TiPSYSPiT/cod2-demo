@@ -9,7 +9,8 @@ const CFG = C2.mapConfig;
 const MAX_LINE_VERTS = 20000;
 const GPOS = [0, 0, 0];                     // (a grenade's place now: Match.grenadeAt's scratch)
 
-/** a dynamic LineSegments with per-vertex RGBA colours, refilled every frame */
+/** a dynamic LineSegments with per-vertex RGBA colours, refilled every frame (only the vertices used go to the GPU;
+ *  without any the mesh is hidden, as most frames have no line) */
 class LineBatch {
   constructor(scene, opts = {}) {
     const g = new THREE.BufferGeometry();
@@ -34,9 +35,14 @@ class LineBatch {
   }
   end() {
     const g = this.mesh.geometry;
+    this.mesh.visible = this.n > 0;
+    if (!this.n) return;
     g.setDrawRange(0, this.n);
-    g.attributes.position.needsUpdate = true;
-    g.attributes.color.needsUpdate = true;
+    for (const a of [g.attributes.position, g.attributes.color]) {
+      a.clearUpdateRanges();                          // (a frame not drawn leaves its range)
+      a.addUpdateRange(0, this.n * a.itemSize);
+      a.needsUpdate = true;
+    }
   }
 }
 

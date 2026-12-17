@@ -61,8 +61,6 @@ C2.define('maps', function (C2) {
     for (const k of Object.keys(MAPS)) if (name.startsWith(k + '_') && (!best || k.length > best.length)) best = k;
     return best;
   }
-  /** registry entry of a raw map name, or null */
-  function entry(raw) { const k = resolve(raw); return k ? Object.assign({ key: k }, MAPS[k]) : null; }
 
   const BACKGROUNDS = {};
   /** the 2D backgrounds of a raw map name: {key, topdown, radar} (each {image, rect: [minX, minY, maxX,
@@ -73,5 +71,5 @@ C2.define('maps', function (C2) {
     return k && has(BACKGROUNDS, k) ? Object.assign({ key: k }, BACKGROUNDS[k]) : null;
   }
 
-  C2.maps = { MAPS, ALIASES, resolve, entry, BACKGROUNDS, backgrounds, IMAGE_DIR: 'maps3d/' };
+  C2.maps = { MAPS, ALIASES, resolve, BACKGROUNDS, backgrounds, IMAGE_DIR: 'maps3d/' };
 });

@@ -46,6 +46,25 @@
   }
   C2.ui.killNodes = killNodes;
 
+  /** a player joined / left (events.js joinsLeaves): "→ fink rejoined", "← fink left (timed out)" - the arrow in its colour, the rest muted */
+  function joinNodes(app, e) {
+    const cl = e.clients[0], p = app.data.players.find(x => x.client === cl), joined = e.type === 'joined';
+    // (a slot somebody else had later: the player list has his name)
+    const same = p && p.cleanName === C2.text.stripColors(e.name).trim();
+    return [el('span', { class: 'jl-arrow ' + (joined ? 'jl-in' : 'jl-out'), 'aria-hidden': 'true' }, joined ? '→' : '←'),
+      same ? app.playerNode(cl) : C2.ui.coloured(e.name, 'player dim'),
+      el('span', { class: 'jl-text', title: joined && e.again ? 'this player was in the game before and came back' : e.reason }, (joined ? (e.again ? 'rejoined' : 'joined') : 'left') + (e.reason ? ' (' + e.reason + ')' : ''))];
+  }
+  C2.ui.joinNodes = joinNodes;
+
+  /** the joins and leaves a round's card shows: from its start up to the next card's round (a break between two rounds goes with the one
+   *  before it, the time before the first round with the first) */
+  function joinsOf(d, i) {
+    const cards = d.rounds.map((r, k) => k).filter(k => d.rounds[k].kind === 'round' || d.rounds[k].kind === 'aftermatch'), at = cards.indexOf(i);
+    const from = at > 0 ? d.rounds[i].segStart : -Infinity, to = at + 1 < cards.length ? d.rounds[cards[at + 1]].segStart : Infinity;
+    return d.events.filter(e => (e.type === 'joined' || e.type === 'left') && e.t >= from && e.t < to);
+  }
+
   function sideLabel(side) {
     return el('span', { class: side === 'attack' ? 'side-attack' : 'side-defence' }, side === 'attack' ? 'Attack' : 'Defence');
   }
@@ -59,10 +78,10 @@
     }
     const [A, B] = d.teams;
     const bar = el('div', { class: 'toolbar' },
-      el('button', { class: 'tb small', onclick: () => root.querySelectorAll('.round-card').forEach(c => { if (c.fill) c.fill(); c.classList.add('open'); }) }, 'Expand all'),
-      el('button', { class: 'tb small', onclick: () => root.querySelectorAll('.round-card').forEach(c => c.classList.remove('open')) }, 'Collapse all'),
+      el('button', { class: 'tb small', onclick: () => root.querySelectorAll('.round-card').forEach(c => { if (c.fill) c.fill(); c.setOpen(true); }) }, 'Expand all'),
+      el('button', { class: 'tb small', onclick: () => root.querySelectorAll('.round-card').forEach(c => c.setOpen(false)) }, 'Collapse all'),
       el('span', { class: 'spacer' }),
-      el('span', { class: 'muted' }, 'Click a kill or bomb event to open it on the map (2 s before).'));
+      el('span', { class: 'muted' }, 'Click an entry to open it on the map (' + C2.ui.jumpText() + ').'));
     const list = el('div', { class: 'rounds' });
     // Only the match rounds are numbered and counted. Rounds after the official match end (aftermatch) get
     // their own marked section.
@@ -110,16 +129,18 @@
         ? [el('span', { class: 'team-a' }, r.scoreAfter.A), ' : ', el('span', { class: 'team-b' }, r.scoreAfter.B)]
         : el('span', { class: 'dim' }, 'not counted')),
       el('div', { class: 'muted' }, el('span', { class: 'team-a' }, A.name), ' ', sideLabel(r.sides.A), el('span', { class: 'dim' }, '  /  '), el('span', { class: 'team-b' }, B.name), ' ', sideLabel(r.sides.B)),
-      el('div', { class: 'round-toggle' }, '▶'));
+      el('div', { class: 'round-toggle', 'aria-hidden': 'true' }, '▶'));
     const body = el('div', { class: 'round-body' });
     const card = el('div', { class: 'round-card ' + (r.kind !== 'round' ? 'not-counted ' : '') + (r.winnerTeam === 'A' ? 'win-a' : r.winnerTeam === 'B' ? 'win-b' : '') }, head, body);
     // the kill list is built on the first opening (also by "Expand all")
     let filled = false;
     card.fill = () => { if (!filled) { fillTimeline(app, r, i, body); filled = true; } };
+    card.setOpen = v => { card.classList.toggle('open', v); head.setAttribute('aria-expanded', String(v)); };
     head.addEventListener('click', () => {
       card.fill();
-      card.classList.toggle('open');
+      card.setOpen(!card.classList.contains('open'));
     });
+    C2.ui.pressable(head).setAttribute('aria-expanded', 'false');
     return card;
   }
 
@@ -137,7 +158,7 @@
       parts.push(el('span', { class: 'rc-item', title: m.kills + ' kills by one player in this round' }, el('span', { class: 'badge' }, m.kills + 'K'), ' ', app.playerNode(m.client)));
     }
     for (const x of c.clutches) {
-      parts.push(el('span', { class: 'rc-item', title: 'the last player of his team alive against ' + x.vs + ' (' + (x.won ? 'his team won the round' : 'his team lost the round') + ')' },
+      parts.push(el('span', { class: 'rc-item', title: 'the last player of the team alive against ' + x.vs + ' (' + (x.won ? 'the team won the round' : 'the team lost the round') + ')' },
         el('span', { class: 'badge' + (x.won ? ' win' : '') }, '1v' + x.vs + (x.won ? ' won' : '')), ' ', app.playerNode(x.client)));
     }
     return parts.length ? el('div', { class: 'round-combat' }, parts) : null;
@@ -193,6 +214,7 @@
     const items = [];
     for (const ki of r.kills) items.push({ t: d.kills[ki].t, kill: d.kills[ki] });
     for (const b of r.bomb) if (b.action === 'planted' || b.action === 'defused') items.push({ t: b.t, bomb: b });
+    for (const e of joinsOf(d, i)) items.push({ t: e.t, join: e });
     items.sort((a, b) => a.t - b.t);
     if (!items.length) { body.append(el('div', { class: 'empty' }, 'No kills or bomb events in this round.')); return; }
     const time = t => el('div', { class: 'tl-time', title: 'match time ' + fmtTime(t) }, fmtRoundTime(d, i, t));
@@ -204,13 +226,18 @@
           time(it.t), el('div', { class: 'tl-what' }, killNodes(app, k),
             k.opening ? el('span', { class: 'badge', title: 'the first kill of the round' }, 'First blood') : null,
             avenged ? el('span', { class: 'badge', title: 'a trade: avenges ' + (mate ? mate.cleanName : 'a teammate') + ', killed by this victim ' + ((k.t - avenged.t) / 1000).toFixed(1) + ' s before' }, 'Trade') : null)));
+      } else if (it.join) {
+        body.append(el('div', { class: 'tl-row join clickable', onclick: () => app.gotoMap(it.t, it.join.round >= 0 ? it.join.round : undefined), title: 'show on the map' },
+          time(it.t), el('div', { class: 'tl-what' }, joinNodes(app, it.join), C2.ui.phaseBadge(it.join.phase))));
       } else {
         const b = it.bomb;
-        const who = d.players.find(p => p.cleanName === b.name);
+        // (CoD2's message names nobody: the player found by build.js, ≈ when only his standing still points to him)
         body.append(el('div', { class: 'tl-row bomb clickable', onclick: () => app.gotoMap(it.t, i), title: 'show on the map' },
-          time(it.t), el('div', { class: 'tl-what' }, 'Bomb ' + b.action + ' by ', who ? app.playerNode(who.client) : b.name)));
+          time(it.t), el('div', { class: 'tl-what' }, 'Bomb ' + b.action + (b.client != null ? ' by ' : ''), b.client != null ? app.playerNode(b.client) : null,
+            b.clientHeuristic ? approx('the demo does not name the player: the one standing still at the bomb') : null)));
       }
     }
+    C2.ui.rowKeys(body, '.clickable');
   }
 
   C2.tabs.rounds = { render };

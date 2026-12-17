@@ -78,6 +78,46 @@
     return item.round >= 0 ? fmtRoundTime(data, item.round, item.t).split(' · ')[0] : '';
   }
 
+  /** the keyboard for a list of clickable rows (the kill feed, a round's card): one tab stop, ↑ / ↓ / Home / End from row to
+   *  row, Enter or Space = a click. sel: the selector of the rows to walk (role button; a table's row stays one) - a text,
+   *  not a function: the box can outlive the demo, and a function made where the rows are built would keep that demo in memory.
+   *  A click with the mouse leaves the keyboard with the viewer (its Space plays), as before. The result: call it when the rows changed */
+  function rowKeys(box, sel) {
+    let cur = null;
+    const shown = () => [...box.querySelectorAll(sel)].filter(n => !n.hidden);
+    const stop = n => { if (cur && cur !== n) cur.tabIndex = -1; cur = n || null; if (cur) cur.tabIndex = 0; };
+    const refresh = () => {
+      const all = shown();
+      for (const n of all) { if (n.tagName !== 'TR') n.setAttribute('role', 'button'); if (n !== cur) n.tabIndex = -1; }
+      if (!all.includes(cur)) stop(all[0]);
+    };
+    box.addEventListener('focusin', e => {
+      const n = e.target;
+      if (n !== box && !n.matches(sel)) return;
+      if (n === box) { if (!n.matches(':focus-visible')) n.blur(); return; }
+      if (n.matches(':focus-visible')) stop(n); else n.blur();
+    });
+    box.addEventListener('keydown', e => {
+      if (e.target !== cur || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); cur.click(); return; }
+      const step = { ArrowDown: 1, ArrowUp: -1, Home: -Infinity, End: Infinity }[e.key];
+      if (!step) return;
+      e.preventDefault(); e.stopPropagation();
+      const all = shown(), n = all[Math.max(0, Math.min(all.length - 1, all.indexOf(cur) + step))];
+      if (n) { n.focus({ focusVisible: true, preventScroll: true }); n.scrollIntoView({ block: 'nearest' }); }
+    });
+    refresh();
+    return refresh;
+  }
+  /** one element the keyboard can press as the mouse does (Tab to it, Enter or Space); a click with the mouse does not leave it the focus */
+  function pressable(n, role = 'button') {
+    if (role) n.setAttribute('role', role);
+    n.tabIndex = 0;
+    n.addEventListener('focus', () => { if (!n.matches(':focus-visible')) n.blur(); });
+    n.addEventListener('keydown', e => { if (e.target === n && (e.key === 'Enter' || e.key === ' ') && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); e.stopPropagation(); n.click(); } });
+    return n;
+  }
+
   /** n/a with the reason as tooltip */
   function na(reason) { return el('span', { class: 'na', title: reason || 'not available in the demo' }, 'n/a'); }
 
@@ -106,6 +146,7 @@
         if (sortKey === c.key) asc = !asc; else { sortKey = c.key; asc = !c.num; }
         render();
       });
+      if (c.sort !== false) pressable(th, null);             // (stays a column header: aria-sort says the rest)
       c.th = th;
       headRow.append(th);
     }
@@ -114,7 +155,7 @@
     function value(c, row) { return c.sort ? c.sort(row) : row[c.key]; }
     function render() {
       clear(tbody);
-      for (const c of columns) { c.th.classList.toggle('sorted', c.key === sortKey); c.th.classList.toggle('asc', c.key === sortKey && asc); }
+      for (const c of columns) { c.th.classList.toggle('sorted', c.key === sortKey); c.th.classList.toggle('asc', c.key === sortKey && asc); if (c.sort !== false) c.th.setAttribute('aria-sort', c.key !== sortKey ? 'none' : asc ? 'ascending' : 'descending'); }
       for (const g of groups) {
         if (g.label != null) tbody.append(el('tr', { class: 'team-head ' + (g.cls || '') }, el('td', { colspan: columns.length }, g.label)));
         const rows = g.rows.slice();
@@ -148,13 +189,39 @@
   /**
    * Virtual list with fixed row height: renders only the visible rows.
    * returns {node, setItems(items), refresh(), items}
+   * label: its name for a screen reader. The keyboard: one tab stop, ↑ / ↓ / Page / Home / End from row to row, Enter or Space on a
+   * row that can be clicked
    */
-  function virtualList(renderRow, rowHeight = 28) {
-    const outer = el('div', { class: 'vlist' });
+  function virtualList(renderRow, rowHeight = 28, label = null) {
+    const outer = el('div', { class: 'vlist', role: 'listbox', 'aria-label': label, tabindex: '0' });
     const inner = el('div', { class: 'vlist-inner' });
     outer.append(inner);
-    let items = [];
+    let items = [], cur = -1;             // cur: the keyboard's row (-1: none yet)
     const pool = new Map();
+    const uid = 'vl' + (virtualList.n = (virtualList.n || 0) + 1) + '-';
+    const mark = () => {
+      for (const [i, row] of pool) { row.classList.toggle('kbd', i === cur); row.setAttribute('aria-selected', String(i === cur)); }
+      if (cur >= 0 && pool.has(cur)) outer.setAttribute('aria-activedescendant', uid + cur); else outer.removeAttribute('aria-activedescendant');
+    };
+    function goTo(i) {
+      cur = Math.max(0, Math.min(items.length - 1, i));
+      const y = cur * rowHeight, h = outer.clientHeight;
+      if (y < outer.scrollTop) outer.scrollTop = y;
+      else if (y + rowHeight > outer.scrollTop + h) outer.scrollTop = y + rowHeight - h;
+      paint();
+      mark();
+    }
+    outer.addEventListener('focus', () => {
+      if (!outer.matches(':focus-visible')) { outer.blur(); return; }
+      if (items.length) goTo(cur >= 0 && pool.has(cur) ? cur : Math.ceil(outer.scrollTop / rowHeight));
+    });
+    outer.addEventListener('keydown', e => {
+      if (!items.length || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      const page = Math.max(1, Math.floor(outer.clientHeight / rowHeight) - 1);
+      const to = { ArrowDown: cur + 1, ArrowUp: cur - 1, PageDown: cur + page, PageUp: cur - page, Home: 0, End: items.length - 1 }[e.key];
+      if (to != null) { e.preventDefault(); e.stopPropagation(); goTo(to); }
+      else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); const row = pool.get(cur); if (row && row.classList.contains('clickable')) row.click(); }
+    });
     function paint() {
       const top = outer.scrollTop, h = outer.clientHeight || 600;
       const first = Math.max(0, Math.floor(top / rowHeight) - 10);
@@ -165,27 +232,32 @@
         if (!pool.has(i)) {
           const row = renderRow(items[i], i);
           row.classList.add('vrow');
+          row.id = uid + i;
+          row.setAttribute('role', 'option');
+          row.setAttribute('aria-setsize', items.length);
+          row.setAttribute('aria-posinset', i + 1);
           row.style.top = (i * rowHeight) + 'px';
           inner.append(row);
           pool.set(i, row);
         }
       }
       for (const [i, row] of pool) if (!keep.has(i)) { row.remove(); pool.delete(i); }
+      if (cur >= 0) mark();
     }
     outer.addEventListener('scroll', () => requestAnimationFrame(paint));
     const api = {
       node: outer,
       setItems(list) {
         items = list;
+        cur = -1;
+        outer.removeAttribute('aria-activedescendant');
         for (const row of pool.values()) row.remove();
         pool.clear();
         inner.style.height = (items.length * rowHeight) + 'px';
+        for (const e of inner.querySelectorAll('.empty')) e.remove();
         if (!items.length) inner.append(el('div', { class: 'empty' }, 'Nothing to show.'));
-        else for (const e of inner.querySelectorAll('.empty')) e.remove();
         paint();
-      },
-      refresh() { for (const row of pool.values()) row.remove(); pool.clear(); paint(); },
-      get items() { return items; }
+      }
     };
     new ResizeObserver(() => paint()).observe(outer);
     return api;
@@ -264,13 +336,13 @@
 
   // the jump of a click on a kill / an event: "2 s before" (the tooltips)
   const jumpText = () => C2.mapConfig.JUMP_BEFORE_MS / 1000 + ' s before';
-  C2.ui = { el, append, clear, coloured, fmtTime, fmtRoundTime, na, approx, teamClass, sortableTable, virtualList, PHASES, phaseBadge, roundCell,
+  C2.ui = { el, append, clear, coloured, fmtTime, fmtRoundTime, na, approx, teamClass, sortableTable, virtualList, rowKeys, pressable, PHASES, phaseBadge, roundCell,
     icon, switchRow, selectRow, segmented, jumpText };
   C2.tabs = C2.tabs || {};       // tab modules register here
   /** the game's team icon of a faction (hudicon_<faction>, maps3d/_hud: the scoreboard's team icons) -> <img> */
   const FACTION_NAMES = { american: 'American', british: 'British', russian: 'Russian', german: 'German' };
   C2.ui.factionIcon = (faction, size = 16) => (faction && FACTION_NAMES[faction]
-    ? el('img', { class: 'faction-icon', src: 'maps3d/_hud/hudicon_' + faction + '.png', alt: '', title: FACTION_NAMES[faction], width: size, height: size, draggable: 'false' })
+    ? el('img', { class: 'faction-icon', src: 'maps3d/_hud/hudicon_' + faction + '.png', alt: '', title: FACTION_NAMES[faction], width: size, height: size, draggable: 'false', onerror: e => e.target.remove() })
     : null);
   C2.ui.FACTION_NAMES = FACTION_NAMES;
 })(window.C2);

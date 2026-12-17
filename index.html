@@ -215,7 +215,7 @@
         <button data-view="3d" class="active" title="3D map (V toggles)">3D</button>
       </div>
       <button class="ib" id="share-btn" hidden title="Copy a link to this demo, at the current time, player and view" aria-label="Copy link"></button>
-      <button class="ib" id="details-btn" hidden title="Match details: scoreboard, rounds, chat and events" aria-label="Match details"></button>
+      <button class="ib" id="details-btn" hidden title="Match details: scoreboard, rounds, chat and events" aria-label="Match details" aria-expanded="false" aria-controls="details"></button>
       <button class="ib" id="export-btn" hidden title="Download the parsed demo data as JSON" aria-label="Export JSON"></button>
       <button class="ib" id="sidebar-btn" hidden title="Sidebar (S)" aria-label="Sidebar" aria-pressed="true"></button>
       <button class="ib" id="drawer-open" hidden title="Kill feed (K)" aria-label="Kill feed" aria-pressed="true"></button>
@@ -225,20 +225,20 @@
       <!-- Version: edit manually (YYYY-MM-DD) -->
       <span id="app-version" class="app-version" title="Version">2026-12-15</span>
       <label class="tb pri" title="Open a .dm_1 demo">
-        <input type="file" id="file-input" accept=".dm_1,.DM_1" hidden><span id="open-icon"></span>Open demo
+        <input type="file" id="file-input" accept=".dm_1,.DM_1" hidden><svg viewBox="0 0 24 24" class="i s" aria-hidden="true"><path d="M5 19a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4l2 3h7a2 2 0 0 1 2 2v1"/><path d="M5 19h14l3-8H8z"/></svg>Open demo
       </label>
     </div>
   </header>
 
-  <main id="app">
+  <main>
     <section id="dropzone" class="dropzone">
       <div class="dropzone-inner">
-        <div class="drop-icon" id="drop-icon" aria-hidden="true"></div>
+        <div class="drop-icon" aria-hidden="true"><svg viewBox="0 0 24 24" class="i" aria-hidden="true"><path d="M12 15V3"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/></svg></div>
         <h1>Drop a CoD2 demo here</h1>
         <p>or <label class="link">choose a file<input type="file" id="file-input-2" accept=".dm_1,.DM_1" hidden></label> (<code>.dm_1</code>, CoD2 1.0 – 1.3 and CoD2x 1.4, stock or zPAM)</p>
         <p class="muted">The file is read locally in your browser. Nothing is uploaded.</p>
         <!-- the loading indicator (the boot script above; css .boot) -->
-        <div class="boot" id="boot" aria-label="Loading the viewer">
+        <div class="boot" id="boot" role="status" aria-label="Loading the viewer">
           <div class="boot-head"><span class="boot-now" id="boot-now">Loading the viewer …</span><span class="boot-total" id="boot-total"></span></div>
           <div class="progress-bar"><div class="progress-fill" id="boot-fill"></div></div>
           <ol class="boot-steps">
@@ -257,11 +257,11 @@
     </section>
 
     <!-- a demo's load: its steps and times (js/app/loadSteps.js) until the viewer is up, then over the view -->
-    <section id="progress" class="progress" hidden>
-      <div class="boot-head"><span class="progress-label boot-now" id="progress-label">Parsing…</span><span class="boot-total" id="progress-total"></span></div>
+    <section id="progress" class="progress" role="status" aria-label="Loading the demo" hidden>
+      <div class="boot-head"><span class="boot-now" id="progress-label">Loading …</span><span class="boot-total" id="progress-total"></span></div>
       <div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
       <ol class="boot-steps" id="progress-steps"></ol>
-      <button class="tb small progress-cancel" id="progress-cancel" type="button" hidden>Cancel</button>
+      <div class="progress-actions"><button class="tb" id="progress-cancel" type="button" hidden>Cancel</button></div>
     </section>
 
     <section id="error" class="banner banner-error" hidden></section>
@@ -288,28 +288,30 @@
         <div class="dhead feed-head"><span class="feed-title">Kill feed &amp; bomb</span><span class="feed-count" id="feed-count"></span><span class="grow"></span></div>
         <!-- the feed's filters (round, player, headshots) and its columns (replay.js) -->
         <div class="feed-filters" id="feed-filters"></div>
-        <div class="sec feed-sec" id="sec-feed"><div class="sec-body map-events" id="feed"></div></div>
+        <div class="sec feed-sec" id="sec-feed"><div class="sec-body" id="feed"></div></div>
       </aside>
       <div class="bar" id="controls"></div>
       <footer class="status" id="status" aria-label="Demo summary"></footer>
       <!-- the match details: over the whole viewer -->
       <div class="details" id="details" role="dialog" aria-label="Match details" hidden>
         <div class="details-head">
-          <nav class="tabs seg" id="tabs" role="tablist">
-            <button role="tab" data-tab="scoreboard" class="active">Scoreboard</button>
-            <button role="tab" data-tab="rounds">Round by Round</button>
-            <button role="tab" data-tab="chat">Chat</button>
-            <button role="tab" data-tab="events">Events</button>
-            <button role="tab" data-tab="weapons">Weapons</button>
+          <nav class="tabs seg" id="tabs" role="tablist" aria-label="Match details">
+            <button role="tab" id="tab-btn-scoreboard" aria-controls="tab-scoreboard" data-tab="scoreboard" class="active">Scoreboard</button>
+            <button role="tab" id="tab-btn-rounds" aria-controls="tab-rounds" data-tab="rounds">Round by Round</button>
+            <button role="tab" id="tab-btn-chat" aria-controls="tab-chat" data-tab="chat">Chat</button>
+            <button role="tab" id="tab-btn-events" aria-controls="tab-events" data-tab="events">Events</button>
+            <button role="tab" id="tab-btn-weapons" aria-controls="tab-weapons" data-tab="weapons">Weapons</button>
+            <button role="tab" id="tab-btn-hits" aria-controls="tab-hits" data-tab="hits">Hits</button>
           </nav>
           <button class="ib details-close" id="details-close" title="Close (Esc)" aria-label="Close match details"></button>
         </div>
         <div class="details-body">
-          <section class="tab-panel active" id="tab-scoreboard"></section>
-          <section class="tab-panel" id="tab-rounds"></section>
-          <section class="tab-panel" id="tab-chat"></section>
-          <section class="tab-panel" id="tab-events"></section>
-          <section class="tab-panel" id="tab-weapons"></section>
+          <section class="tab-panel active" id="tab-scoreboard" role="tabpanel" aria-labelledby="tab-btn-scoreboard"></section>
+          <section class="tab-panel" id="tab-rounds" role="tabpanel" aria-labelledby="tab-btn-rounds"></section>
+          <section class="tab-panel" id="tab-chat" role="tabpanel" aria-labelledby="tab-btn-chat"></section>
+          <section class="tab-panel" id="tab-events" role="tabpanel" aria-labelledby="tab-btn-events"></section>
+          <section class="tab-panel" id="tab-weapons" role="tabpanel" aria-labelledby="tab-btn-weapons"></section>
+          <section class="tab-panel" id="tab-hits" role="tabpanel" aria-labelledby="tab-btn-hits"></section>
         </div>
       </div>
     </section>
@@ -335,6 +337,8 @@
   <script defer src="js/c2/analysis/teams.js"></script>
   <script defer src="js/c2/analysis/rounds.js"></script>
   <script defer src="js/c2/analysis/events.js"></script>
+  <script defer src="js/c2/analysis/hitData.js"></script>
+  <script defer src="js/c2/analysis/hits.js"></script>
   <script defer src="js/c2/analysis/combat.js"></script>
   <script defer src="js/c2/analysis/build.js"></script>
   <script defer src="js/c2/analysis/worker.js" data-boot="analysis"></script>

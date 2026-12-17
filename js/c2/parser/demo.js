@@ -49,6 +49,7 @@ C2.define('demo', function (C2) {
       snapshots: new Array(PACKET_BACKUP).fill(null),
       baselines: new Map(),
       commandSeq: 0,
+      ahead: [],                 // server commands after a gap in the numbers, until another message confirms it
       lastSnap: null,
       gamestateSeen: false
     };
@@ -68,9 +69,12 @@ C2.define('demo', function (C2) {
       if (length < 4 || length > MAX_MSGLEN) { issue(start, seq, 'invalid message length ' + length + ' - reading stopped'); truncated = true; break; }
       if (p + length > size) { truncated = true; break; }
       stats.messages++;
+      const { commandSeq, baselines } = cl;
       try { readMessage(start, seq, p, length); }
       catch (err) {
-        if (!(err instanceof D.DeltaError)) throw err;
+        // (a damaged message read as a gamestate in the middle of the demo: what was read before stays valid)
+        if (err instanceof DemoError && cl.gamestateSeen) Object.assign(cl, { commandSeq, baselines });
+        else if (!(err instanceof D.DeltaError)) throw err;
         issue(start, seq, 'message ' + seq + ': ' + err.message + ' - the rest of the message is skipped');
       }
       p += length;
@@ -90,7 +94,7 @@ C2.define('demo', function (C2) {
         if (cmd === SVC_EOF) return;
         switch (cmd) {
           case SVC_NOP: break;
-          case SVC_SERVERCOMMAND: readServerCommand(msg, messageSeq); break;
+          case SVC_SERVERCOMMAND: readServerCommand(msg, offset, messageSeq); break;
           case SVC_GAMESTATE: readGamestate(msg, offset, messageSeq); break;
           case SVC_SNAPSHOT: readSnapshot(msg, offset, messageSeq); break;
           case SVC_CONFIGSTRING: {
@@ -110,13 +114,30 @@ C2.define('demo', function (C2) {
       }
     }
 
-    function readServerCommand(msg, messageSeq) {
+    function readServerCommand(msg, offset, messageSeq) {
       const seq = msg.readLong();
       const text = msg.readString();
       if (cl.commandSeq >= seq) { stats.serverCommandsRepeated++; return; }
-      cl.commandSeq = seq;
+      const cmd = { seq, text, serverTime: cl.lastSnap ? cl.lastSnap.serverTime : null, messageSeq };
+      // The numbers rise one by one (the server repeats a command until the client has it). A gap is a damaged number -
+      // taken, every command up to it would count as a repeat - or lost messages: then another message goes on from it
+      if (seq > cl.commandSeq + 1) {
+        const A = cl.ahead, first = A[0], last = A[A.length - 1];
+        if (first && messageSeq === last.messageSeq && seq === last.seq + 1) { A.push(cmd); return; }
+        if (!first || messageSeq === last.messageSeq || seq < first.seq || seq > last.seq + 1) {
+          cl.ahead = [cmd];
+          issue(offset, messageSeq, 'server command ' + seq + ' after ' + cl.commandSeq + ' - a damaged number or lost messages');
+          return;
+        }
+        for (const c of A) if (c.seq < seq) deliver(c);
+      }
+      cl.ahead = [];
+      deliver(cmd);
+    }
+    function deliver(cmd) {
+      cl.commandSeq = cmd.seq;
       stats.serverCommands++;
-      if (visitor.onServerCommand) visitor.onServerCommand({ seq, text, serverTime: cl.lastSnap ? cl.lastSnap.serverTime : null, messageSeq });
+      if (visitor.onServerCommand) visitor.onServerCommand(cmd);
     }
 
     function readGamestate(msg, offset, messageSeq) {
@@ -144,6 +165,8 @@ C2.define('demo', function (C2) {
       // a new gamestate: no snapshot before it can be a delta source any more
       cl.snapshots.fill(null);
       cl.gamestateSeen = true;
+      cl.ahead = [];
+      cl.lastSnap = null;        // (what comes before its first snapshot has no time yet, as at the demo's start)
       stats.gamestates++;
       if (visitor.onGamestate) visitor.onGamestate({ offset, messageSeq, commandSeq: cl.commandSeq, configstrings, baselines: cl.baselines, clientNum, checksumFeed });
     }

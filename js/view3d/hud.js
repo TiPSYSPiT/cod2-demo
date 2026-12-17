@@ -27,12 +27,12 @@
  *                scale changes
  * Exact for the recording player (the demo has one player state); for another player the compass, the
  * messages and the team score. */
-import { fetchJSON, fetchData } from './data.js';
+import { fetchJSON, fetchBlob } from './data.js';
 import { DEFAULTS } from '../app/defaults.js';
 
 const C2 = window.C2;
 const BASE = 'maps3d/_hud/';
-const bitmap = async rel => createImageBitmap(await (await fetchData('maps3d/' + rel)).blob());
+const bitmap = async rel => createImageBitmap(await fetchBlob('maps3d/' + rel));
 const D2R = Math.PI / 180;
 // the colour codes ^0 .. ^7 (g_color_table), ^8 / ^9: g_TeamColor_Allies / Axis (CL_LookupColor). The team colours
 // are the server's dvars - the game scripts set them per faction (American green, British blue, Russian red, German
@@ -211,7 +211,7 @@ export class Hud {
           if (this.M) this.setMatch(this.M);
           return true;
         } catch (err) {
-          console.warn('HUD not available:', err.message);
+          if (err.name !== 'AbortError') console.warn('HUD not available:', err.message);       // (the page was left mid-load)
           return false;
         }
       })();
@@ -233,7 +233,7 @@ export class Hud {
           if (this.M) this.setMatch(this.M);
           return true;
         } catch (err) {
-          console.warn('HUD not available:', err.message);
+          if (err.name !== 'AbortError') console.warn('HUD not available:', err.message);       // (the page was left mid-load)
           return false;
         }
       })();
@@ -295,7 +295,6 @@ export class Hud {
     const kills = d.kills.map(k => ({ t: k.t, kind: 'kill', k }));
     const msgs = this.H ? this.H.messages.filter(m => m[1] === 'f').map(m => ({ t: m[0], kind: 'msg', text: m[2] })) : [];
     this.notify = kills.concat(msgs).sort((a, b) => a.t - b.t);
-    this.notifyT = this.notify.map(e => e.t);
     this.bold = this.H ? this.H.messages.filter(m => m[1] === 'g').map(m => ({ t: m[0], kind: 'msg', text: m[2] })) : [];
     this.boldT = this.bold.map(e => e.t);
     this.killT = d.kills.map(k => k.t);
@@ -306,7 +305,7 @@ export class Hud {
   clearMatch() {
     this.M = this.H = this.W = null;
     this.lists = []; this.cs = new Map(); this.dvars = new Map(); this.teams = new Map();
-    this.notify = this.bold = this.notifyT = this.boldT = this.killT = [];
+    this.notify = this.bold = this.boldT = this.killT = [];
     this._damages = null;
   }
 

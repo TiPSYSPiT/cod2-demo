@@ -25,6 +25,7 @@
  * The 3D video export renders a range offline for the frames' camera path (render: OfflineAudioContext
  * -> AudioBuffer for the MP4's audio track) or records the live sound (capture, the WebM fallback). */
 import { audioContext, DEFAULT_VOLUME } from '../app/audio.js';
+import { fetchJSON } from './data.js';
 
 const BASE = 'maps3d/_sound/';
 const MAX_VOICES = 48;
@@ -94,7 +95,10 @@ export function whizbyAt(w, L) {
 export class SoundSystem {
   /** -> SoundSystem, or null when no sounds are exported */
   static async load(mapName) {
-    if (!tablePromise) tablePromise = fetch(BASE + 'aliases.json').then(r => (r.ok ? r.json() : null)).catch(() => null);
+    if (!tablePromise) {
+      // (a failed download is not kept: the next demo asks again)
+      const p = tablePromise = fetchJSON(BASE + 'aliases.json').catch(err => { if (err.status !== 404 && tablePromise === p) tablePromise = null; return null; });
+    }
     const table = await tablePromise;
     return table && table.aliases ? new SoundSystem(table, mapName) : null;
   }
@@ -201,7 +205,7 @@ export class SoundSystem {
    *  a failed one is asked again on its next play */
   buffer(file) {
     if (!this.buffers.has(file)) {
-      const p = this.fetchSlot().then(release => fetch(BASE + file).then(r => (r.ok ? r.arrayBuffer() : null)).finally(release))
+      const p = this.fetchSlot().then(release => (this.closed ? Promise.reject() : fetch(BASE + file)).then(r => (r.ok ? r.arrayBuffer() : null)).finally(release))
         .then(b => (b ? this.decoder().decodeAudioData(b) : null))
         .then(buf => { if (buf) this.ready.set(file, buf); else this.buffers.delete(file); return buf; })
         .catch(() => { this.buffers.delete(file); return null; });
@@ -276,7 +280,7 @@ export class SoundSystem {
     return out;
   }
   /** decode the files of every alias the demo plays */
-  preload() { this.preloading = true; for (const n of this.aliasNames()) for (const v of this.variants(n) || []) this.buffer(v.f); }
+  preload() { if (this.closed) return; this.preloading = true; for (const n of this.aliasNames()) for (const v of this.variants(n) || []) this.buffer(v.f); }
   /** decode the files of the aliases played from t on for NEAR_MS (both variants of a player's own sounds): the
    *  first sounds after a load, before the full preload, which waits for the map's textures (a sound whose file is
    *  not there yet is skipped - play) */
@@ -337,7 +341,7 @@ export class SoundSystem {
   }
 
   /** the entity loops at time t: start, follow the listener, stop (live) */
-  updateLoops(t, L, fp, on) {
+  updateLoops(t, L, fp, on, rate = 1) {
     for (let i = 0; i < this.loops.length; i++) {
       const l = this.loops[i];
       // (a local loop of the watched player only: the heartbeat, after the breath-in)
@@ -353,14 +357,14 @@ export class SoundSystem {
         const ctx = this.ctx, src = ctx.createBufferSource(), g = ctx.createGain(), p = ctx.createStereoPanner();
         src.buffer = buf;
         src.loop = true;
-        src.playbackRate.value = (v.p[0] + v.p[1]) / 2;
         g.gain.value = 0;
         src.connect(g).connect(p).connect(this.master);
         src.start(0, Math.random() * buf.duration);
         s = { src, g, p, v, vol: (v.v[0] + v.v[1]) / 2 };
         this.loopsOn.set(i, s);
       }
-      const m = this.place(s.v, pos, L) || [0, 0];
+      const m = this.place(s.v, pos, L) || [0, 0], k = (s.v.p[0] + s.v.p[1]) / 2 * rate;      // (with the playback's speed, as every sound)
+      if (s.src.playbackRate.value !== k) s.src.playbackRate.value = k;
       s.g.gain.setTargetAtTime(m[0] * s.vol * this.duckOf(s.v), this.ctx.currentTime, 0.03);
       s.p.pan.setTargetAtTime(m[1], this.ctx.currentTime, 0.03);
     }
@@ -394,9 +398,9 @@ export class SoundSystem {
       return;
     }
     this.duck = this.duckAt(t, fp);
-    if (t === last) { this.updateLoops(t, L, fp, true); return; }
     // (0.1x too: the sounds slowed down and pitched down with the speed, as at every speed of the list - cod4-demo's)
     const rate = Math.max(0.1, Math.min(MAX_SPEED, pb.speed || 1));
+    if (t === last) { this.updateLoops(t, L, fp, true, rate); return; }
     for (let i = ub(this.times, last), n = ub(this.times, t); i < n; i++) {
       const e = this.events[i], own = fp != null && e[5] === fp;
       if (e[6] && !own) continue;                              // (the watched player's own local sound)
@@ -409,7 +413,7 @@ export class SoundSystem {
       const p = whizbyAt(w, L);
       if (p) this.play('whizby', p, L, rate);
     }
-    this.updateLoops(t, L, fp, true);
+    this.updateLoops(t, L, fp, true, rate);
   }
 
   /** cut every sound (a short fade) */
@@ -540,6 +544,7 @@ export class SoundSystem {
   }
 
   dispose() {
+    this.closed = true;                // (the sounds still waiting to be fetched are not)
     document.removeEventListener('visibilitychange', this.onVisibility);
     this.stopAll(); if (this.master) this.master.disconnect(); this.master = null; this.ctx = null; this.enabled = false;
   }

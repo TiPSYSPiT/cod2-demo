@@ -22,7 +22,8 @@ C2.define('events', function (C2) {
     ['bomb_drop', 'Bomb dropped', false],
     ['pickup', 'Weapon picked up', false],
     ['ammo_pickup', 'Ammo picked up', false],
-    ['no_grenade', 'Out of grenades', false]
+    ['no_grenade', 'Out of grenades', false],
+    ['damage', 'Damage', true]
   ];
 
   /**
@@ -42,80 +43,6 @@ C2.define('events', function (C2) {
     }
     return out;
   }
-  /**
-   * THE bomb position over time (Search & Destroy) - DemoData.bombTrack.
-   * Sources, in this order:
-   *   1. the accepted plant / defuse events of the round (bombEvents + the S&D rule of rounds.js)
-   *      and the explosion (round won by "Bomb exploded", at the round end)
-   *   2. the compass objective of the bomb (player state): carrier or position - attacking side only
-   *   3. the bomb model (entity) lying on the ground or planted - both sides, while it is sent
-   *   4. the objective at the planted bomb (defend / defuse, both sides): plant position and site
-   * Without 2 and 3 (defending POV while the bomb is carried) the state is 'unknown' - with the last
-   * known position, never a guessed one. Every round starts from scratch (segStart).
-   * obs: collector bombObs with relative times; rounds: analyzeRounds().rounds.
-   * -> [{t, state, x, y, z, carrier, site, source}], each entry valid until the next one;
-   *    state: base | dropped | carried | planted | defused | exploded | unknown | none
-   */
-  function bombTrack(obs, rounds, isSD) {
-    if (!isSD) return [];
-    const out = [];
-    const push = e => {
-      const p = out[out.length - 1];
-      if (p && p.t === e.t) out.pop();
-      const q = out[out.length - 1];
-      if (q && q.state === e.state && q.carrier === e.carrier && q.x === e.x && q.y === e.y && q.site === e.site && q.source === e.source) return;
-      out.push(e);
-    };
-    const none = t => ({ t, state: 'none', x: null, y: null, z: null, carrier: null, site: null, source: null });
-    let oi = 0;
-    for (const r of rounds) {
-      if (r.kind !== 'round') continue;
-      const a = r.segStart, b = r.segEnd;
-      const ev = action => { const e = (r.bomb || []).find(x => x.action === action); return e ? e.t : null; };
-      const plantT = ev('planted'), defuseT = ev('defused');
-      const explodeT = r.reason === 'Bomb exploded' && r.end != null ? r.end : null;
-      // observations: the one valid at the round start, then every change in the round
-      while (oi < obs.length && obs[oi].t <= a) oi++;
-      const first = oi > 0 ? oi - 1 : oi;
-      let last = first;
-      while (last < obs.length && obs[last].t < b) last++;
-      const roundObs = obs.slice(first, last);
-      const times = new Set([a]);
-      for (const o of roundObs) if (o.t > a) times.add(o.t);
-      for (const x of [plantT, defuseT, explodeT]) if (x != null && x >= a && x < b) times.add(x);
-      let left = false, known = null, plantPos = null;
-      let k = 0;
-      for (const t of [...times].sort((x, y) => x - y)) {
-        while (k + 1 < roundObs.length && roundObs[k + 1].t <= t) k++;
-        const o = roundObs.length && roundObs[k].t <= t ? roundObs[k] : null;
-        let e;
-        if (plantT != null && t >= plantT) {
-          if (o && o.site && o.t >= plantT - 1000) plantPos = { x: o.site[1], y: o.site[2], z: o.site[3], site: o.site[0], source: 'objective' };
-          else if (!plantPos && o && o.ent) plantPos = { x: o.ent[0], y: o.ent[1], z: o.ent[2], site: null, source: 'model' };
-          const p = plantPos || (known ? { x: known.x, y: known.y, z: known.z, site: null, source: 'last known' } : null);
-          const state = explodeT != null && t >= explodeT ? 'exploded' : defuseT != null && t >= defuseT ? 'defused' : 'planted';
-          e = p ? { t, state, x: p.x, y: p.y, z: p.z, carrier: null, site: p.site, source: p.source }
-            : { t, state, x: null, y: null, z: null, carrier: null, site: null, source: 'message' };
-        } else if (o && o.obj && o.obj[0] >= 0) {
-          left = true;
-          e = { t, state: 'carried', x: null, y: null, z: null, carrier: o.obj[0], site: null, source: 'objective' };
-        } else if (o && (o.obj || o.ent)) {
-          const p = o.obj ? o.obj.slice(1) : o.ent;
-          if (known && known.state !== 'unknown' && known.state !== 'carried' && Math.hypot(p[0] - known.x, p[1] - known.y) > 48) left = true;
-          e = { t, state: left ? 'dropped' : 'base', x: p[0], y: p[1], z: p[2], carrier: null, site: null, source: o.obj ? 'objective' : 'model' };
-        } else if (known) {
-          left = true;
-          e = { t, state: 'unknown', x: known.x, y: known.y, z: known.z, carrier: known.carrier, site: null, source: null };
-        } else {
-          e = none(t);
-        }
-        if (e.state !== 'none' && e.state !== 'unknown') known = e;
-        push(e);
-      }
-      push(none(b));
-    }
-    return out;
-  }
 
   const BOMB_TYPE = { planted: 'bomb_planted', defused: 'bomb_defused', recovered: 'bomb_pickup', dropped: 'bomb_drop' };
   const BOMB_VERB = { planted: 'planted the bomb', defused: 'defused the bomb', recovered: 'picked up the bomb', dropped: 'dropped the bomb' };
@@ -128,14 +55,22 @@ C2.define('events', function (C2) {
       all.push([stripColors(v.name).trim(), cl]);
     }
     all.sort((a, b) => b[0].length - a[0].length);
+    // a chat line's sender as the server spells him: each "^1" taken out once ("^3^^0EYE" -> "^EYE"), letters beyond ASCII dropped
+    const said = new Map();
+    for (const [n, cl] of nameHistory.map(h => [h.name, h.client]).concat([...names].map(([cl, v]) => [v.name, cl]))) {
+      const once = stripColors(String(n || '').replace(/\^[0-9]/g, '')).trim();
+      for (const s of [once, once.replace(/[^\x20-\x7e]/g, '').trim()]) if (s.length > 1 && !said.has(s)) said.set(s, cl);
+    }
     const exact = new Map();
     for (const [n, cl] of all) if (n && !exact.has(n)) exact.set(n, cl);
     return {
       exact(text) { const n = stripColors(text).trim(); return exact.has(n) ? exact.get(n) : null; },
-      /** longest known name the text starts with; returns [client, rest] */
+      /** longest known name the text starts with (else a name as a chat line spells it, up to its ":"); returns [client, rest] */
       prefix(text) {
-        for (const [n, cl] of all) if (n && text.startsWith(n)) return [cl, text.slice(n.length)];
-        return [null, text];
+        const hit = all.find(([n]) => n && text.startsWith(n));
+        if (hit && text[hit[0].length] === ':') return [hit[1], text.slice(hit[0].length)];
+        for (const [n, cl] of said) if (text.startsWith(n + ':')) return [cl, text.slice(n.length)];
+        return hit ? [hit[1], text.slice(hit[0].length)] : [null, text];
       },
       /** first known name contained in the text */
       contained(text) {
@@ -143,6 +78,80 @@ C2.define('events', function (C2) {
         return null;
       }
     };
+  }
+
+  // the drop reason of SV_DropClient in the viewer's words; the server's own text (a kick with a reason) stays as it is
+  const REASONS = { EXE_SERVERCOMMANDOVERFLOW: 'lost connection', EXE_SERVERMESSAGEOVERFLOW: 'lost connection', EXE_LOSTRELIABLECOMMANDS: 'lost connection',
+    EXE_TIMEDOUT: 'timed out', EXE_PLAYERKICKED: 'kicked', EXE_UNPURECLIENTDETECTED: 'kicked: modified game files', EXE_CANNOTVALIDATEPURECLIENT: 'kicked: modified game files' };
+  /**
+   * THE detection of players joining and leaving (the only one - Events, Round by Round, the kill feed and the scoreboard's "left" use it):
+   * a player's client slot is taken / freed in the snapshots; the server's messages give the exact moment and the reason:
+   *   left    'J <slot>' (sent at every drop), before it 'e "<name> <reason>"' unless he left by himself
+   *   joined  f "MP_CONNECTED<name>", a few seconds after the slot is taken (he loads the map); without it the slot's time
+   * The messages alone are not enough: after a map restart or change everybody "connects" again in a slot he never left. No entries:
+   * the players there when the recording started, other maps of the demo, the server's end or a map change that frees every slot at once.
+   * ctx: {commands, slotEvents [{t, client, kind}], nameAt(client, t), window {start, end}} -> [{t, client, kind: joined|left, name (raw), again, reason}]
+   */
+  function joinsLeaves({ commands, slotEvents, nameAt, window }) {
+    const clean = s => stripColors(s || '').trim(), drops = [], hellos = [];
+    commands.forEach((c, i) => {
+      if (c.d.verb === 'f') {
+        const m = clean(c.d.text).match(/^MP_CONNECTED(.+)$/);
+        if (m) hellos.push({ t: c.t, name: m[1].trim() });
+        return;
+      }
+      const m = /^J (\d+)/.exec(c.text || '');
+      if (!m) return;
+      const client = Number(m[1]), name = clean(nameAt(client, c.t));
+      let reason = null;
+      for (let k = i - 1; k >= 0 && k >= i - 4 && commands[k].t === c.t && name; k--) {
+        if (commands[k].d.verb !== 'e') continue;
+        const text = clean(commands[k].d.text);
+        if (text.startsWith(name + ' ')) { const r = text.slice(name.length).trim(); reason = REASONS[r] || (/^(EXE|PC)_/.test(r) ? r.replace(/^EXE_/, '').toLowerCase().replace(/_/g, ' ') : r) || null; break; }
+      }
+      drops.push({ t: c.t, client, reason });
+    });
+    const out = [], there = new Set(), gone = new Set(), carried = new Set(), ev = slotEvents.slice().sort((a, b) => a.t - b.t);
+    for (let i = 0; i < ev.length; i++) {
+      const s = ev[i];
+      if (s.kind === 'connected') {
+        there.add(s.client);
+        // (back after everybody's slot was freed - a map change that does that: he never left)
+        if (carried.delete(clean(nameAt(s.client, s.t)))) continue;
+        if (s.t <= 0 || s.t < window.start || s.t >= window.end) continue;
+        const next = ev.find((x, k) => k > i && x.client === s.client), until = next ? next.t : Infinity;
+        const named = [nameAt(s.client, s.t), nameAt(s.client, Math.min(until, s.t + 10000))].map(clean);
+        const h = hellos.find(x => x.t >= s.t - 100 && x.t < until && named.includes(x.name));
+        const t = h && h.t < window.end ? h.t : s.t, name = nameAt(s.client, t);
+        out.push({ t, client: s.client, kind: 'joined', name, again: gone.has(clean(name)), reason: null });
+        continue;
+      }
+      // (the server's end: everybody's slot freed in one snapshot)
+      const together = ev.filter(x => x.t === s.t && x.kind === 'disconnected');
+      if (together[0] === s && together.length >= 2 && together.length === there.size) {
+        for (const x of together) carried.add(clean(nameAt(x.client, s.t)));
+        there.clear();
+        i += together.length - 1;
+        continue;
+      }
+      there.delete(s.client);
+      const j = drops.filter(x => x.client === s.client && x.t <= s.t && s.t - x.t < 2000).pop(), t = j ? j.t : s.t;
+      gone.add(clean(nameAt(s.client, t)));
+      if (t <= 0 || t < window.start || t >= window.end) continue;
+      out.push({ t, client: s.client, kind: 'left', name: nameAt(s.client, t), again: false, reason: j ? j.reason : null });
+    }
+    return out.sort((a, b) => a.t - b.t);
+  }
+
+  const ORDER = Object.fromEntries(EVENT_TYPES.map(([key], i) => [key, i]));
+  ORDER.damage = ORDER.kill - 0.5;                // (the hit that killed before its kill)
+  const byTime = (a, b) => a.t - b.t || ORDER[a.type] - ORDER[b.type];
+
+  /** the damage events: one per hit of hits.js (DemoData.hits, worked out after the other events), added to d.events in order; as a
+   *  kill's, the row's text is the tab's (ui/events.js) */
+  function addDamage(d, phaseAt) {
+    d.hits.forEach((h, i) => d.events.push({ t: h.t, type: 'damage', text: '', clients: [h.shooter, h.victim], hit: i, round: h.round, phase: phaseAt(h.t) }));
+    d.events.sort(byTime);
   }
 
   function buildEvents(ctx) {
@@ -154,19 +163,17 @@ C2.define('events', function (C2) {
       if (s.t <= 0) continue;                       // already connected when the demo started
       add(s.t, s.kind, playerName(s.client) + (s.kind === 'connected' ? ' connected (client slot ' + s.client + ' appears)' : ' disconnected (client slot ' + s.client + ' freed)'), [s.client]);
     }
+    for (const j of joinsLeaves(ctx)) {
+      add(j.t, j.kind, stripColors(j.name).trim() + (j.kind === 'left' ? ' left the server' : j.again ? ' rejoined the server' : ' joined the server') + (j.reason ? ' (' + j.reason + ')' : ''),
+        [j.client], { name: j.name, again: j.again, reason: j.reason });
+    }
     let lastReadyWaiting = null, lastSelfReady = null;
     for (const c of commands) {
       const d = c.d;
       if (d.verb === 'f' || d.verb === 'e' || d.verb === 'c' || d.verb === 'g') {
         const text = stripColors(d.text).trim();
         let m;
-        if ((m = text.match(/^MP_CONNECTED(.+)$/))) {
-          const cl = resolver.exact(m[1]);
-          add(c.t, 'joined', m[1].trim() + ' joined the server', cl != null ? [cl] : []);
-        } else if ((m = text.match(/^MP_DISCONNECTED(.+)$/))) {
-          const cl = resolver.exact(m[1]);
-          add(c.t, 'left', m[1].trim() + ' left the server', cl != null ? [cl] : []);
-        } else if ((m = text.match(/^MP_JOINED_(ALLIES|AXIS|SPECTATORS?)(.+)$/i))) {
+        if ((m = text.match(/^MP_JOINED_(ALLIES|AXIS|SPECTATORS?)(.+)$/i))) {
           const cl = resolver.exact(m[2]);
           const team = { ALLIES: 'Allies', AXIS: 'Axis' }[m[1].toUpperCase()] || 'Spectators';
           add(c.t, 'team_join', m[2].trim() + ' joined ' + team, cl != null ? [cl] : []);
@@ -213,10 +220,10 @@ C2.define('events', function (C2) {
       const who = cl != null ? playerName(cl) : (b.name || 'Someone');
       add(b.t, BOMB_TYPE[b.action], who + ' ' + BOMB_VERB[b.action], cl != null ? [cl] : [], b.clientHeuristic ? { heuristic: true } : {});
     }
-    for (const h of ctx.halftimes) add(h, 'halftime', 'Halftime - teams switch sides', [], { heuristic: !ctx.halftimeFromSound });
+    for (const h of ctx.halftimes) add(h, 'halftime', 'Halftime - teams switch sides', [], { heuristic: true });
     for (const k of kills) add(k.t, 'kill', '', [k.attacker, k.victim].filter(x => x != null && x < 64), { kill: k.index });
 
-    ev.sort((a, b) => a.t - b.t || EVENT_TYPES.findIndex(x => x[0] === a.type) - EVENT_TYPES.findIndex(x => x[0] === b.type));
+    ev.sort(byTime);
     const phaseOf = ctx.phaseAt || (() => 'live');
     for (const e of ev) { e.t = Math.max(0, Math.min(e.t, endTime)); e.round = roundAt(rounds, e.t); e.phase = phaseOf(e.t); }
     return ev;
@@ -276,58 +283,6 @@ C2.define('events', function (C2) {
     return QUICK[k] ? QUICK[k] + ' [quick message]' : text;
   }
 
-  /* ---- console ---- */
-  function consoleType(v) {
-    if (v === 'e') return 'print';
-    if (v === 'f') return 'message';
-    if (v === 'c' || v === 'g') return 'announcement';
-    if (v === 'h' || v === 'i') return 'chat';
-    if (v === 'd') return 'configstring';
-    if (v === 'v') return 'dvar';
-    if (v === 'b' || v === 'G' || v === 'H') return 'score';
-    if (v === 'n' || v === 'B') return 'restart';
-    return 'command';
-  }
-
-  function buildConsole(ctx) {
-    const { commands, resolver, rounds, gamestate, issues, csCategory, csOld } = ctx;
-    const out = [];
-    if (gamestate) {
-      out.push({ t: 0, type: 'system', text: 'Gamestate: ' + gamestate.configstrings.size + ' config strings, ' + gamestate.baselines.size + ' entity baselines, recording client ' + gamestate.clientNum });
-      for (const idx of [0, 1, 2]) {
-        const v = gamestate.configstrings.get(idx);
-        if (v) out.push({ t: 0, type: 'system', text: ['serverinfo', 'systeminfo', 'game version'][idx] + ': ' + v });
-      }
-    }
-    for (const i of issues) out.push({ t: i.t || 0, type: 'warning', text: i.text });
-    for (const c of commands) {
-      const d = c.d;
-      const type = consoleType(d.verb);
-      let text;
-      if (type === 'configstring') {
-        const old = csOld.get(c);
-        text = 'config string ' + d.index + ' (' + csCategory(d.index) + ') = "' + stripColors(d.value) + '"' + (old != null ? '   (was "' + stripColors(old) + '")' : '');
-        if (d.verb !== 'd') text = '[' + d.name + '] ' + text;
-      } else if (type === 'dvar') {
-        text = 'dvars: ' + d.dvars.map(([n, v]) => n + '=' + stripColors(v)).join('  ');
-      } else if (d.verb === 'b') {
-        text = 'scoreboard: axis ' + d.scoreAxis + ' - allies ' + d.scoreAllies + ', ' + d.entries.length + ' players';
-      } else if (d.verb === 'G' || d.verb === 'H') {
-        text = 'team score ' + d.team + ' = ' + d.score;
-      } else if (d.text != null) {
-        text = stripColors(d.text);
-      } else {
-        text = c.text;
-      }
-      const plain = stripColors(c.text);
-      out.push({ t: c.t, type, verb: d.verb, text, raw: c.text, client: type === 'chat' || type === 'message' || type === 'print' || type === 'announcement' ? resolver.contained(plain) : null });
-    }
-    out.sort((a, b) => a.t - b.t);
-    const phaseOf = ctx.phaseAt || (() => 'live');
-    for (const o of out) { o.round = roundAt(rounds, o.t); o.phase = phaseOf(o.t); }
-    return out;
-  }
-
   // (QUICK: the quick messages' English texts - also the CoD2-original chat's, whose HUD strings do not hold them)
-  C2.events = { EVENT_TYPES, nameResolver, bombEvents, bombTrack, buildEvents, buildChat, buildConsole, roundAt, QUICK };
+  C2.events = { EVENT_TYPES, nameResolver, bombEvents, joinsLeaves, buildEvents, addDamage, buildChat, roundAt, QUICK };
 });

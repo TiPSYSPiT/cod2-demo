@@ -108,6 +108,41 @@ C2.define('teams', function (C2) {
 
   /* ---- team names: the server's (zPAM / CoD2x) and the players' clan tags ---- */
 
+  /** client slots that several people used: one leaves, another one takes the slot. Counted are those who were on a side
+   *  while the match was live; the same name, also with a tag more or less, is the same person back again.
+   *  ctx: {slotEvents [{t, client, kind}], nameHistory [{t, client, name}], byClient (analyzeTeams), live [[t0, t1]], endTime}
+   *  -> Map client -> [{name (raw), spans: [[from, to]]}] (one entry: only this one of several played) */
+  function slotUsers({ slotEvents, nameHistory, byClient, live, endTime }) {
+    const out = new Map(), key = n => plainKey(C2.text.stripColors(n));
+    const same = (a, b) => a === b || (Math.min(a.length, b.length) >= 3 && (a.includes(b) || b.includes(a)));
+    for (const cl of new Set(slotEvents.filter(s => s.kind === 'disconnected').map(s => s.client))) {
+      const stints = [];
+      for (const s of slotEvents) {
+        if (s.client !== cl) continue;
+        if (s.kind === 'connected') stints.push({ from: s.t, to: endTime + 1 });
+        else if (stints.length) stints[stints.length - 1].to = s.t;
+      }
+      const users = [];
+      for (const st of stints) {
+        const names = nameHistory.filter(h => h.client === cl && h.t < st.to);
+        const own = names.filter(h => h.t >= st.from);
+        if (!own.length && names.length) own.push(names[names.length - 1]);       // (back with the name he had)
+        if (!own.length) continue;
+        const played = (byClient.get(cl) || []).some(([t, side], i, list) => {
+          const a = Math.max(t, st.from), b = Math.min(i + 1 < list.length ? list[i + 1][0] : endTime, st.to);
+          return (side === 1 || side === 2) && live.some(([x, y]) => Math.min(b, y) > Math.max(a, x));
+        });
+        const keys = own.map(h => key(h.name)), known = users.find(u => u.keys.some(k => keys.some(q => same(k, q))));
+        if (known) { known.keys.push(...keys); known.spans.push([st.from, st.to]); known.played = known.played || played; known.name = own[own.length - 1].name; }
+        else users.push({ name: own[own.length - 1].name, keys, spans: [[st.from, st.to]], played });
+      }
+      if (users.length < 2) continue;
+      const list = users.filter(u => u.played);
+      if (list.length) out.set(cl, list.map(u => ({ name: u.name, spans: u.spans.map(([a, b]) => [Math.max(0, a), Math.min(endTime, b)]) })));
+    }
+    return out;
+  }
+
   // comparison key, case- and leetspeak-insensitive: "W@rZ" = "WarZ" = "warz"
   const LEET = { '@': 'a', '4': 'a', '3': 'e', '1': 'i', '!': 'i', '0': 'o', '5': 's', '$': 's', '7': 't' };
   const tagKey = tag => tag.toLowerCase().replace(/[@43!105$7]/g, c => LEET[c]).replace(/[^a-z0-9]/g, '');
@@ -272,5 +307,5 @@ C2.define('teams', function (C2) {
     return { teams, tags: clan };
   }
 
-  C2.teams = { analyzeTeams, teamNames, tagKey, tagCandidates };
+  C2.teams = { analyzeTeams, slotUsers, teamNames, tagKey, tagCandidates };
 });

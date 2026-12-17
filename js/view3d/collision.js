@@ -10,10 +10,10 @@ const CELL = 256;
 
 export class Collision {
   /** dir: maps3d/<map>/, c: world.json collision -> Collision or null */
-  static async load(dir, c) {
+  static async load(dir, c, signal) {
     if (!c) return null;
     const expected = (c.brushes * 6 + c.brushes + 1 + c.planes * 4 + c.verts * 3 + c.tris * 3) * 4;
-    return new Collision(await fetchBinary(dir + c.file, { expected }), c);
+    return new Collision(await fetchBinary(dir + c.file, { expected, signal }), c);
   }
 
   constructor(buf, c) {

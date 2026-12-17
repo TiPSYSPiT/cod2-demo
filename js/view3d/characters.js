@@ -48,7 +48,8 @@ export class CharacterLibrary {
           this.clips = new Map();
           return true;
         } catch (err) {
-          console.warn('player models not available:', err.message);
+          this.error = err;
+          if (err.name !== 'AbortError') console.warn('player models not available:', err.message);
           return false;
         }
       })();
@@ -117,7 +118,7 @@ export class CharacterLibrary {
       local.compose(p.fromArray(b.t), q.set(b.q[0], b.q[1], b.q[2], b.q[3]), one);
       bindWorld[i] = b.parent >= 0 ? bindWorld[b.parent].clone().multiply(local) : local.clone();
     });
-    const tpl = { name, geometry: geo, materials, bones: m.bones, bindWorld, triangles: m.triangles,
+    const tpl = { name, geometry: geo, materials, bones: m.bones, bindWorld,
       lods: 1 + (m0.lods ? m0.lods.length : 0), dists: m0.lodDistances || [0] };
     this.templates.set(key, tpl);
     return tpl;
@@ -233,7 +234,6 @@ export class Character {
   constructor(lib, body, attach) {
     this.lib = lib;
     this.group = new THREE.Group();
-    this.triangles = 0;
     const tb = lib.template(body);
     this.ok = !!tb;
     if (!tb) return;
@@ -247,7 +247,6 @@ export class Character {
     this.meshes = [];                  // every mesh (all LODs): lighting, disposal
     this.parts = [];                   // [{meshes: [LOD 0 ..], dists, level}]
     this.addPart(body, this.bones);
-    this.triangles += tb.triangles;
     for (const a of attach || []) this.attach(a);
   }
 
@@ -296,7 +295,6 @@ export class Character {
     const fresh = t.bones.map(b => !known(b.name));
     t.bones.forEach((b, i) => { if (!fresh[i]) return; const parent = b.parent >= 0 ? bones[b.parent] : this.group; parent.add(bones[i]); this.extraBones.set(b.name, bones[i]); });
     this.addPart(name, bones);
-    this.triangles += t.triangles;
   }
 
   /** the weapon in the hand: its world model (origin = the grip) on the body's tag_weapon_right, or on
@@ -520,5 +518,6 @@ export class Character {
   dispose() {
     this.group.removeFromParent();
     if (this.lit) for (const mat of this.lit) mat.dispose();
+    for (const m of this.meshes || []) m.skeleton.dispose();        // (each mesh's own bone texture)
   }
 }
